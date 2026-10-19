@@ -3,21 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HandFont · 把你的手写变成字体</title>
+<title>笔迹 Inkself · 把你的手写变成字体</title>
+<link rel="icon" href="/logo-mark.svg" type="image/svg+xml">
 <meta name="description" content="拍几页手写，几十秒得到可安装的个人字体。同一个字母有多种写法，自动轮换。">
 <link rel="preload" href="/fonts/demo-hand.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app.css?v=3">
 <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
 
 <header class="hero">
   <div class="wrap">
-    <div class="mark"><b>HandFont</b><span>把你的手写变成字体</span></div>
+    <a class="mark" href="/" aria-label="笔迹 Inkself 首页"><img src="/logo-mark.svg" alt="" width="40" height="40"><b>笔迹</b><i>Inkself</i></a>
     <div class="hero-stage">
       <h1 class="hero-line" id="heroLine" aria-label="Write it once. Type it forever.">
         <span class="ink" id="heroInk" aria-hidden="true">Write it once.<br>Type it forever.</span>
-        <svg class="nib" id="nib" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 42 L10 28 L34 4 L44 14 L20 38 Z" fill="currentColor"/><path d="M6 42 L14 36" stroke="var(--paper)" stroke-width="2"/></svg>
+        <svg class="nib" id="nib" viewBox="0 0 48 48" aria-hidden="true"><g transform="translate(6 42) rotate(40) translate(-32 -47)"><path d="M32 9c7 6 11 13 10 20L32 47 22 29c-1-7 3-14 10-20z" fill="currentColor"/><path d="M24.5 19.5q7.5 3.6 15 0" fill="none" stroke="var(--paper)" stroke-width="1.6" stroke-linecap="round"/><circle cx="32" cy="29" r="3.1" fill="var(--paper)"/><path d="M32 31.5V46" stroke="var(--paper)" stroke-width="2" stroke-linecap="round"/></g></svg>
       </h1>
       <p class="hero-sub rv" style="--d:0">抄几行字，拍张照。我们量出你的字形、字距和大小比例，生成一套可以安装的字体——同一个字母有好几种写法，打出来的文字不会千篇一律。</p>
       <div class="hero-cta rv" style="--d:1">
@@ -157,7 +158,7 @@
   </main>
 </div>
 
-<footer><div class="wrap"><span>HandFont：字形来自你的真实笔迹，变体由真实样本和轻微的笔画扰动生成。</span><span>界面字体 Schibsted Grotesk、示例手写体 Patrick Hand，均为 SIL OFL 授权。</span></div></footer>
+<footer><div class="wrap"><span>笔迹 Inkself：字形来自你的真实笔迹，变体由真实样本和轻微的笔画扰动生成。</span><span>界面字体 Schibsted Grotesk、示例手写体 Patrick Hand，均为 SIL OFL 授权。</span></div></footer>
 
 <div class="drawer-bg" id="dBg"></div>
 <aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="dTitle">
@@ -167,6 +168,6 @@
   <div class="gl" id="dGl"></div>
 </aside>
 
-<script src="/app.js"></script>
+<script src="/app.js?v=3"></script>
 </body>
 </html>

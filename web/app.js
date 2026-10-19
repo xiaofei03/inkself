@@ -27,30 +27,82 @@ function hero() {
   const ink = $('#heroInk'), line = $('#heroLine'), nib = $('#nib');
   const rows = ['Write it once.', 'Type it forever.'];
   ink.style.clipPath = 'none';
-  ink.innerHTML = rows.map(t => `<span class="ln" style="display:block;white-space:nowrap">${t}</span>`).join('');
+  ink.innerHTML = rows.map(t => `<span class="ln">${t}</span>`).join('');
   const lns = $$('.ln', ink);
   const reveal = () => $$('.hero .rv').forEach(el => el.classList.add('in'));
   if (reduce) { line.classList.add('done'); nib.remove(); reveal(); return; }
-  setTimeout(reveal, 4000); // in case the font never loads
+  setTimeout(reveal, 5200); // in case the font never loads
   lns.forEach(l => l.style.clipPath = 'inset(-25% 100% -25% -3%)');
-  const total = 2600, split = 0.42;
-  const t0 = performance.now() + 350;
-  function frame(now) {
-    const t = Math.max(0, now - t0) / total;
-    const p1 = Math.min(1, t / split), p2 = Math.min(1, Math.max(0, (t - split - 0.05) / (1 - split - 0.05)));
-    const ease = p => 1 - Math.pow(1 - p, 2.2);
-    const set = (l, p) => { l.style.clipPath = `inset(-25% ${100 - ease(p) * 103}% -25% -3%)`; };
-    set(lns[0], p1); set(lns[1], p2);
-    const active = p2 > 0 || p1 >= 1 ? 1 : 0, l = lns[active], p = ease(active ? p2 : p1);
-    const x = l.offsetLeft + p * l.offsetWidth, y = l.offsetTop + l.offsetHeight * 0.58;
-    const wob = Math.sin(now / 55) * 3;
-    nib.style.opacity = t > 0 && t < 1.02 ? 1 : 0;
-    nib.style.transform = `translate(${x - 4}px, ${y - nib.offsetHeight + wob}px) rotate(${Math.sin(now / 140) * 5}deg)`;
-    if (t > .72) reveal();
-    if (t < 1.05) requestAnimationFrame(frame);
-    else { line.classList.add('done'); lns.forEach(l => l.style.clipPath = ''); nib.style.opacity = 0; }
+
+  // Measure where the ink actually is, column by column, so the nib can ride the letters
+  // instead of gliding along a straight line.
+  function inkMap(l) {
+    const cs = getComputedStyle(l), fs = parseFloat(cs.fontSize);
+    const c = document.createElement('canvas'), g = c.getContext('2d');
+    const font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    g.font = font;
+    const m = g.measureText(l.textContent), W = Math.ceil(m.width) + 4, H = Math.ceil(fs * 1.6);
+    c.width = W; c.height = H; g.font = font; g.textBaseline = 'alphabetic';
+    const base = Math.round(fs * 1.15);
+    g.fillText(l.textContent, 0, base);
+    const px = g.getImageData(0, 0, W, H).data, top = new Float32Array(W), bot = new Float32Array(W), has = new Uint8Array(W);
+    for (let x = 0; x < W; x++) {
+      let t = -1, b = -1;
+      for (let y = 0; y < H; y++) if (px[(y * W + x) * 4 + 3] > 90) { if (t < 0) t = y; b = y; }
+      if (t >= 0) { has[x] = 1; top[x] = t - base; bot[x] = b - base; }
+    }
+    // pen time is spent on ink, and skips quickly over the gaps between letters and words
+    const cum = new Float32Array(W + 1);
+    for (let x = 0; x < W; x++) cum[x + 1] = cum[x] + (has[x] ? 1 : .18);
+    // where the baseline sits inside the DOM line box
+    const lh = l.getBoundingClientRect().height, asc = m.fontBoundingBoxAscent || fs * .9, desc = m.fontBoundingBoxDescent || fs * .25;
+    return { W, top, bot, has, cum, fs, baseY: (lh - asc - desc) / 2 + asc };
   }
-  document.fonts.load('40px DemoHand').finally(() => requestAnimationFrame(frame));
+  const xAt = (M, q) => { // inverse of the cumulative ink curve
+    const goal = q * M.cum[M.W]; let lo = 0, hi = M.W;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (M.cum[mid] < goal) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+
+  function start() {
+    const maps = lns.map(inkMap);
+    const hb = line.getBoundingClientRect();
+    const boxes = lns.map(l => { const r = l.getBoundingClientRect(); return { x: r.left - hb.left, y: r.top - hb.top }; });
+    const durs = maps.map(M => 1500 + M.cum[M.W] / M.fs * 260), gap = 260;
+    const total = durs[0] + gap + durs[1];
+    // an <svg> has no offsetWidth, so measure it; the nib tip is at (6, 42) of its 48-unit box
+    const { width: nw, height: nh } = nib.getBoundingClientRect();
+    let lastY = null;
+    const t0 = performance.now() + 300;
+    function frame(now) {
+      const el = Math.max(0, now - t0);
+      let k = 0, q = el / durs[0];
+      if (el > durs[0]) { k = 1; q = Math.max(0, (el - durs[0] - gap) / durs[1]); }
+      q = Math.min(1, q);
+      const M = maps[k], x = xAt(M, q);
+      lns.forEach((l, i) => {
+        const shown = i < k ? M.W + 99 : i > k ? 0 : x;
+        l.style.clipPath = i < k ? '' : `inset(-25% calc(100% - ${shown + 2}px) -25% -3%)`;
+      });
+      // inside a letter the tip scribbles between its top and bottom edge; between letters it lifts
+      let ty;
+      const xi = Math.min(M.W - 1, x);
+      if (M.has[xi]) {
+        const ph = (x / (M.fs * .085)) * Math.PI;
+        ty = M.top[xi] + (M.bot[xi] - M.top[xi]) * (.5 + .5 * Math.sin(ph));
+      } else ty = -M.fs * .42;
+      ty = lastY == null ? ty : lastY + (ty - lastY) * .45; lastY = ty;
+      const X = boxes[k].x + x, Y = boxes[k].y + M.baseY + ty;
+      const lift = M.has[xi] ? 0 : -6;
+      nib.style.opacity = el > 0 && el < total ? 1 : 0;
+      nib.style.transform = `translate(${X - nw * 6 / 48}px, ${Y - nh * 42 / 48 + lift}px) rotate(${(M.has[xi] ? -4 : 4) + Math.sin(now / 90) * 3}deg)`;
+      if (el > total * .78) reveal();
+      if (el < total + 80) requestAnimationFrame(frame);
+      else { line.classList.add('done'); lns.forEach(l => l.style.clipPath = ''); nib.style.opacity = 0; reveal(); }
+    }
+    requestAnimationFrame(frame);
+  }
+  document.fonts.load('40px DemoHand').then(start, start);
 }
 function compare() {
   const text = 'little letters, all alike';

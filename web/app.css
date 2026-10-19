@@ -1,4 +1,4 @@
-/* HandFont — a copybook (字帖) on a cool grey-green desk.
+/* 笔迹 Inkself — a copybook (字帖) on a cool grey-green desk.
    Ink = fountain-pen blue-black. Highlighter = the only bright colour. Red pencil = only for what is missing or wrong. */
 
 @font-face { font-family: "Schibsted Grotesk"; src: url("/fonts/schibsted.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
@@ -59,14 +59,18 @@ a { color: inherit; }
 .hero::before { content: ""; position: absolute; inset: 0; background: var(--mi) 0 0 / 160px 160px; opacity: .7;
   -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 55%, transparent 100%); mask-image: linear-gradient(180deg, #000 0%, #000 55%, transparent 100%); }
 .hero .wrap { position: relative; }
-.mark { display: flex; align-items: baseline; gap: 14px; padding: 6px 0 0; }
-.mark b { font: 400 34px/1 var(--hand); letter-spacing: .01em; }
-.mark span { color: var(--muted); font: 400 14px/1 var(--serif); letter-spacing: .14em; }
+.mark { display: inline-flex; align-items: center; gap: 12px; padding: 6px 0 0; text-decoration: none; }
+.mark img { width: 40px; height: 40px; transition: transform .6s var(--spring); }
+.mark:hover img { transform: rotate(-8deg) scale(1.06); }
+.mark b { font: 700 26px/1 var(--serif); letter-spacing: .12em; }
+@media (prefers-color-scheme: dark) { .mark img { border-radius: 12px; box-shadow: 0 0 0 1px var(--line); } }
+.mark i { font: 400 26px/1 var(--hand); font-style: normal; color: var(--ink-2); transform: translateY(1px); }
 .hero-stage { padding: clamp(40px, 9vh, 110px) 0 0; min-height: min(62vh, 560px); }
 .hero-line { position: relative; display: inline-block; margin: 0; font: 400 clamp(44px, 12.6vw, 176px)/1.02 var(--hand); letter-spacing: 0; color: var(--ink); white-space: nowrap; }
 .hero-line .ink { display: inline-block; clip-path: inset(-20% 100% -20% -2%); }
 .hero-line.done .ink { clip-path: none; }
-.nib { position: absolute; left: 0; top: 58%; width: clamp(26px, 3.4vw, 48px); aspect-ratio: 1; pointer-events: none; opacity: 0; transform-origin: 8% 92%; color: var(--ink); }
+.hero-line .ln { display: block; width: fit-content; white-space: nowrap; }
+.nib { position: absolute; left: 0; top: 0; transition: opacity .25s; width: clamp(48px, 7vw, 104px); aspect-ratio: 1; pointer-events: none; opacity: 0; transform-origin: 12.5% 87.5%; color: var(--ink); filter: drop-shadow(4px 8px 6px rgba(22, 32, 63, .22)); }
 .hero-sub { max-width: 30em; margin: 56px 0 0; font: 400 clamp(17px, 1.75vw, 21px)/1.9 var(--serif); letter-spacing: .03em; color: var(--ink-2); }
 .hero-note { color: var(--ink-2); font-size: 14px; }
 /* page-load sequence: the pen writes, then the rest settles in once, after it */
