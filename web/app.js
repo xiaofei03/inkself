@@ -323,6 +323,8 @@ function spy() {
     if (e.isIntersecting) Object.entries(lis).forEach(([k, l]) => l.classList.toggle('on', k === e.target.id));
   }), { rootMargin: '-35% 0px -55% 0px' });
   $$('.step').forEach(s => io.observe(s));
+  // the floating rail only appears once the hero has scrolled away
+  new IntersectionObserver(([e]) => document.body.classList.toggle('past-hero', !e.isIntersecting), { threshold: .35 }).observe($('.hero'));
 }
 
 /* ------------------------------------------------------------ step 3 */

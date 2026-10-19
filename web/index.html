@@ -7,12 +7,12 @@
 <link rel="icon" href="/logo-mark.svg" type="image/svg+xml">
 <meta name="description" content="拍几页手写，几十秒得到可安装的个人字体。同一个字母有多种写法，自动轮换。">
 <link rel="preload" href="/fonts/demo-hand.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/app.css?v=3">
+<link rel="stylesheet" href="/app.css?v=10">
 <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
 
-<header class="hero">
+<header class="hero snap" id="top">
   <div class="wrap">
     <a class="mark" href="/" aria-label="笔迹 Inkself 首页"><img src="/logo-mark.svg" alt="" width="40" height="40"><b>笔迹</b><i>Inkself</i></a>
     <div class="hero-stage">
@@ -37,23 +37,18 @@
   <nav class="rail" aria-label="步骤">
     <ol>
       <span class="fill" id="railFill"></span>
-      <li data-s="s1"><span class="dot">1</span><a href="#s1">写下来<small>下载模板，手写后拍照</small></a></li>
-      <li data-s="s2"><span class="dot">2</span><a href="#s2">看识别结果<small>检查哪些字已经收齐</small></a></li>
-      <li data-s="s3"><span class="dot">3</span><a href="#s3">拿到字体<small>预览、微调、下载</small></a></li>
+      <li data-s="s1"><span class="dot">1</span><a href="#s1"><span>写下来<small>下载模板，手写后拍照</small></span></a></li>
+      <li data-s="s2"><span class="dot">2</span><a href="#s2"><span>看识别结果<small>检查哪些字已经收齐</small></span></a></li>
+      <li data-s="s3"><span class="dot">3</span><a href="#s3"><span>拿到字体<small>预览、微调、下载</small></span></a></li>
     </ol>
   </nav>
 
   <main>
     <!-- 1 -->
-    <section class="step" id="s1">
+    <section class="step snap" id="s1">
+      <div class="s1-grid"><div class="s1-copy">
       <h2>先写，再拍</h2>
       <p class="lede">模板里有两种页：格子页收集每个字母的单独写法，句子页让你抄连贯的句子。我们靠句子量出字母之间的间距、单词间距和字母的相对大小。</p>
-
-      <div class="papers">
-        <figure class="paper"><img id="pgGrid" alt="格子页预览" width="300" height="424"><figcaption><b>格子页</b>每格写一个字，写在虚线基线上</figcaption></figure>
-        <figure class="paper"><img id="pgSent" alt="句子页预览" width="300" height="424"><figcaption><b>句子页</b>照着灰色提示，在下面的线上抄一遍</figcaption></figure>
-      </div>
-
       <div class="tplbar">
         <div class="field"><span class="lbl">格子页每个字写几遍</span>
           <div class="seg" id="segVar" role="group" aria-label="遍数"><span class="pill"></span>
@@ -80,15 +75,25 @@
         <textarea class="tr" id="transcript" spellcheck="false" aria-label="你写的内容"></textarea>
         <div class="hero-cta" style="margin-top:12px"><label class="btn small" for="fileFree">选择照片</label><input class="sr" id="fileFree" type="file" accept="image/*,.heic"><span id="freeName" style="font-size:14px;color:var(--ink-2)"></span></div>
       </details>
+      </div>
+
+      <div class="papers">
+        <figure class="paper"><img id="pgGrid" alt="格子页预览" width="300" height="424"><figcaption><b>格子页</b>每格写一个字，写在虚线基线上</figcaption></figure>
+        <figure class="paper"><img id="pgSent" alt="句子页预览" width="300" height="424"><figcaption><b>句子页</b>照着灰色提示，在下面的线上抄一遍</figcaption></figure>
+      </div>
+
+      </div>
     </section>
 
     <!-- 2 -->
-    <section class="step" id="s2" data-locked="true">
+    <section class="step snap" id="s2" data-locked="true">
+      <div class="s2-grid"><div class="s2-main">
       <h2>我们读到了什么</h2>
       <p class="lede">下面每一格都是从你的纸上切出来的字，不是替换成印刷体。红圈是还没收齐的字，点任意一格可以挑选或停用某个写法。</p>
       <div class="stat"><div class="big" id="covBig">0<i>/83</i></div><span id="covTxt">还没有上传样本</span><div class="covbar" aria-hidden="true"><i id="covFill"></i></div></div>
       <div class="board" id="board" role="list"></div>
       <div id="notes2"></div>
+      </div>
 
       <div class="two">
         <div class="card" id="profCard">
@@ -101,10 +106,11 @@
           <p>字母间距决定每个字母左右留多少空白，单词间距决定空格宽度，大小比例让大写字母和有升部的字母保持你自己的高度。生成字体时会自动用上。</p>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- 3 -->
-    <section class="step" id="s3" data-locked="true">
+    <section class="step snap" id="s3" data-locked="true">
       <h2>试写，然后带走</h2>
       <p class="lede">字体会在你停下调整后自动重新生成。在右边的纸上直接打字，看看它像不像你。</p>
       <div class="bench">
@@ -136,6 +142,8 @@
           </div>
           <ul class="facts" id="facts"></ul>
 
+        </div>
+        <aside class="side">
           <div class="spec" id="spec" hidden>
             <h3>同一个字母的多种写法</h3>
             <p>选一个字符，看它的每个变体。这些变体通过 OpenType 的 calt 自动轮换，也可以用样式集 ss01、ss02… 手动指定。</p>
@@ -152,13 +160,13 @@
               <li>请只上传你自己的笔迹。</li>
             </ul>
           </details>
-        </div>
+        </aside>
       </div>
     </section>
   </main>
 </div>
 
-<footer><div class="wrap"><span>笔迹 Inkself：字形来自你的真实笔迹，变体由真实样本和轻微的笔画扰动生成。</span><span>界面字体 Schibsted Grotesk、示例手写体 Patrick Hand，均为 SIL OFL 授权。</span></div></footer>
+<footer class="snap-end"><div class="wrap"><span>笔迹 Inkself：字形来自你的真实笔迹，变体由真实样本和轻微的笔画扰动生成。</span><span>界面字体 Schibsted Grotesk、示例手写体 Patrick Hand，均为 SIL OFL 授权。</span></div></footer>
 
 <div class="drawer-bg" id="dBg"></div>
 <aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="dTitle">
@@ -168,6 +176,6 @@
   <div class="gl" id="dGl"></div>
 </aside>
 
-<script src="/app.js?v=3"></script>
+<script src="/app.js?v=5"></script>
 </body>
 </html>
