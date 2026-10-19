@@ -423,7 +423,7 @@ function renderBuilt() {
 let specChar = 'a';
 function specimen() {
   const r = S.built; if (!r) return;
-  $('#spec').hidden = false;
+  $('#spec').classList.remove('pending');
   const have = Object.keys(r.per_char).filter(c => /\S/.test(c));
   if (!have.includes(specChar)) specChar = have[0];
   const pick = ['a', 'e', 'g', 'k', 'R', 'S', 't', 'y', '&', '5'].filter(c => have.includes(c));

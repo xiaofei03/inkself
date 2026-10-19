@@ -7,7 +7,7 @@
 <link rel="icon" href="/logo-mark.svg" type="image/svg+xml">
 <meta name="description" content="拍几页手写，几十秒得到可安装的个人字体。同一个字母有多种写法，自动轮换。">
 <link rel="preload" href="/fonts/demo-hand.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/app.css?v=12">
+<link rel="stylesheet" href="/app.css?v=14">
 <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
@@ -156,22 +156,22 @@
 
         </div>
         <aside class="side">
-          <div class="spec" id="spec" hidden>
+          <div class="spec pending" id="spec">
             <h3>同一个字母的多种写法</h3>
-            <p>选一个字符，看它的每个变体。这些变体通过 OpenType 的 calt 自动轮换，也可以用样式集 ss01、ss02… 手动指定。</p>
-            <div class="in" id="chips"></div>
-            <div class="vars" id="vars"></div>
+            <p>选一个字符，看它的每个变体。打字时会通过 OpenType 的 calt 自动轮换，也可以用样式集 ss01、ss02… 手动指定。</p>
+            <div class="in" id="chips"><span class="chip ghost">a</span><span class="chip ghost">e</span><span class="chip ghost">g</span><span class="chip ghost">R</span></div>
+            <div class="vars" id="vars"><figure class="vcell ghost"><div>a</div></figure><figure class="vcell ghost"><div>a</div></figure><figure class="vcell ghost"><div>a</div></figure><figure class="vcell ghost"><div>a</div></figure></div>
+            <p class="spec-wait">字体生成后，这里会换成你自己的写法。</p>
           </div>
 
-          <details class="install">
-            <summary>怎么安装和使用</summary>
-            <ul>
-              <li>Windows / macOS：双击 TTF 文件，点“安装”。重启 Word、Pages 等应用后在字体列表里选择。</li>
-              <li>网页：把 WOFF2 放到网站里，用 <code>@font-face</code> 引用，文字自然会轮换变体。</li>
-              <li>没有收集到的字符会自动用系统字体代替，补写后重新上传即可。</li>
-              <li>请只上传你自己的笔迹。</li>
-            </ul>
-          </details>
+          <div class="install">
+            <h3>装上就能用</h3>
+            <ol>
+              <li><b>电脑</b>双击 TTF，点“安装”，在 Word、Pages 的字体列表里选它。</li>
+              <li><b>网页</b>用 <code>@font-face</code> 引用 WOFF2，变体会自动轮换。</li>
+              <li><b>缺字</b>没收集到的字符用系统字体代替，补写后重新上传即可。</li>
+            </ol>
+          </div>
         </aside>
       </div>
       </div>
@@ -189,6 +189,6 @@
   <div class="gl" id="dGl"></div>
 </aside>
 
-<script src="/app.js?v=7"></script>
+<script src="/app.js?v=8"></script>
 </body>
 </html>

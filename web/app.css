@@ -425,6 +425,7 @@ body.past-hero .rail { transform: translate(0, -50%); opacity: 1; }
 }
 
 @media (min-width: 961px) and (max-height: 820px) {
+  .side .spec > p:not(.spec-wait) { display: none; }
   :root { --pad-y: clamp(10px, 2svh, 40px); }
   .chk small { display: none; }
   .rng { gap: 0; }
@@ -494,6 +495,29 @@ body { background:
 .rail { padding: 8px; }
 .rail li.on .dot { background: var(--hi); color: var(--hi-ink); border-color: var(--ink); }
 
+/* step 3: columns stretch to the same height, the page and the side fill it */
+.bench { align-items: stretch; }
+.desk { display: flex; flex-direction: column; min-height: 0; }
+.desk .page { flex: 1 1 0; height: auto; min-height: 160px; }
+/* the side and the page take their height from the controls column, never the other way round */
+.side, .desk { contain: size; }
+.side { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow: hidden; }
+.side .spec { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.side .spec .vars { flex: 1 1 0; min-height: 0; grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.side .vcell { display: flex; flex-direction: column; min-height: 0; }
+.side .vcell > div { flex: 1 1 0; height: auto; min-height: 0; max-height: 150px; }
+.side .install { flex: none; }
+.spec .chip.ghost, .spec .vcell.ghost > div { color: color-mix(in srgb, var(--ink) 18%, transparent); pointer-events: none; }
+.spec .vcell.ghost > div { animation: ghost 3.6s var(--ease) infinite; animation-delay: calc(var(--i, 0) * 200ms); }
+.spec .vcell.ghost:nth-child(2) > div { --i: 1; } .spec .vcell.ghost:nth-child(3) > div { --i: 2; } .spec .vcell.ghost:nth-child(4) > div { --i: 3; }
+.spec-wait { display: none; }
+.spec.pending .spec-wait { display: block; margin: 10px 0 0 !important; color: var(--muted) !important; font-size: 13px !important; }
+.side .install { margin: 0; max-width: none; padding: 14px 16px; border-radius: 14px; background: color-mix(in srgb, var(--paper) 60%, var(--sheet)); border: 1px solid var(--line); }
+.side .install h3 { margin: 0 0 6px; font: 700 15px/1.4 var(--serif); letter-spacing: .05em; color: var(--ink); }
+.side .install ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+.side .install li b { display: inline-block; min-width: 2.6em; margin-right: 6px; color: var(--ink); font-weight: 650; }
+.side .install code { font-size: 12px; }
+
 /* ---------- small screens ---------- */
 @media (max-width: 960px) {
   .hero { min-height: auto; }
@@ -545,6 +569,7 @@ body { background:
   .btn:hover, .chip:hover, .g:not(.sus):hover, .paper:hover img { transform: none; }
   .cellb:hover img, .drop:hover svg, .drop.on svg { transform: none; }
   .js .step .panel { opacity: 1; transform: none; }
+  .spec .vcell.ghost > div { animation: none; }
   .board.blank .cellb .big { animation: none; }
   .page.working::after { animation: none; opacity: .6; transform: none; width: 100%; }
 }
