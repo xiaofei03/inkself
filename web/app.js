@@ -1,0 +1,398 @@
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function api(path, opt) {
+  const r = await fetch('/api' + path, opt);
+  if (!r.ok) {
+    let m = r.statusText;
+    try { const j = await r.json(); m = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail); } catch {}
+    const e = new Error(m); e.status = r.status; throw e;
+  }
+  return r.json();
+}
+const post = (p, body) => api(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+/* ------------------------------------------------------------ hero */
+function hero() {
+  const ink = $('#heroInk'), line = $('#heroLine'), nib = $('#nib');
+  const rows = ['Write it once.', 'Type it forever.'];
+  ink.style.clipPath = 'none';
+  ink.innerHTML = rows.map(t => `<span class="ln" style="display:block;white-space:nowrap">${t}</span>`).join('');
+  const lns = $$('.ln', ink);
+  if (reduce) { line.classList.add('done'); nib.remove(); return; }
+  lns.forEach(l => l.style.clipPath = 'inset(-25% 100% -25% -3%)');
+  const total = 2600, split = 0.42;
+  const t0 = performance.now() + 350;
+  function frame(now) {
+    const t = Math.max(0, now - t0) / total;
+    const p1 = Math.min(1, t / split), p2 = Math.min(1, Math.max(0, (t - split - 0.05) / (1 - split - 0.05)));
+    const ease = p => 1 - Math.pow(1 - p, 2.2);
+    const set = (l, p) => { l.style.clipPath = `inset(-25% ${100 - ease(p) * 103}% -25% -3%)`; };
+    set(lns[0], p1); set(lns[1], p2);
+    const active = p2 > 0 || p1 >= 1 ? 1 : 0, l = lns[active], p = ease(active ? p2 : p1);
+    const x = l.offsetLeft + p * l.offsetWidth, y = l.offsetTop + l.offsetHeight * 0.58;
+    const wob = Math.sin(now / 55) * 3;
+    nib.style.opacity = t > 0 && t < 1.02 ? 1 : 0;
+    nib.style.transform = `translate(${x - 4}px, ${y - nib.offsetHeight + wob}px) rotate(${Math.sin(now / 140) * 5}deg)`;
+    if (t < 1.05) requestAnimationFrame(frame);
+    else { line.classList.add('done'); lns.forEach(l => l.style.clipPath = ''); nib.style.opacity = 0; }
+  }
+  document.fonts.load('40px DemoHand').finally(() => requestAnimationFrame(frame));
+}
+function compare() {
+  const text = 'little letters, all alike';
+  $('#cmpFixed').textContent = text;
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - .5;
+  $('#cmpRot').innerHTML = [...text].map(c => c === ' ' ? ' ' :
+    `<span style="display:inline-block;transform:translateY(${(rnd() * 5).toFixed(1)}px) rotate(${(rnd() * 8).toFixed(1)}deg) scale(${(1 + rnd() * .12).toFixed(3)})">${esc(c)}</span>`).join('');
+}
+
+/* ------------------------------------------------------------ state */
+let job = null, S = null, tplV = 2, tplS = 1, gridPages = 0;
+const flags = { shown: new Set(), built: 0 };
+
+async function ensureJob() {
+  const id = store.get('hf_job');
+  if (id) { try { return S = await api('/jobs/' + id); } catch {} }
+  S = await api('/jobs', { method: 'POST' });
+  store.set('hf_job', S.id);
+  return S;
+}
+
+/* ------------------------------------------------------------ segmented controls */
+function seg(el, init, cb) {
+  const pill = $('.pill', el), btns = $$('button', el);
+  const place = () => {
+    const b = btns.find(b => b.getAttribute('aria-pressed') === 'true');
+    if (!b) return;
+    pill.style.width = b.offsetWidth + 'px'; pill.style.transform = `translateX(${b.offsetLeft - 3}px)`;
+  };
+  btns.forEach(b => b.addEventListener('click', () => {
+    btns.forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    place(); cb(+b.dataset.v);
+  }));
+  btns.forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.v === init)));
+  requestAnimationFrame(place); addEventListener('resize', place);
+  document.fonts.ready.then(place);
+}
+
+async function templates() {
+  const info = await api(`/template/info?variants=${tplV}&sentences=${tplS}`);
+  gridPages = info.grid_pages;
+  const g = $('#pgGrid'), s = $('#pgSent');
+  g.src = `/api/template/page.png?page=0&variants=${tplV}&width=600`;
+  s.src = `/api/template/page.png?page=${gridPages}&variants=${tplV}&width=600`;
+  s.closest('figure').hidden = tplS === 0;
+  $('#dlTpl').href = `/api/template.pdf?variants=${tplV}&sentences=${tplS}`;
+  $('#tplTotal').textContent = `共 ${info.total} 页，A4 双面不需要`;
+}
+
+/* ------------------------------------------------------------ upload */
+function note(host, html, err) {
+  const el = typeof host === 'string' ? $(host) : host;
+  el.innerHTML = html ? `<p class="note${err ? ' err' : ''}" role="${err ? 'alert' : 'status'}">${html}</p>` : '';
+}
+function addScan(file) {
+  const d = document.createElement('div'); d.className = 'scan';
+  if (file.type.startsWith('image/') && !/heic/i.test(file.type)) {
+    const u = URL.createObjectURL(file); const i = new Image(); i.alt = ''; i.src = u; d.append(i);
+    i.onload = () => URL.revokeObjectURL(u);
+  } else d.style.background = 'var(--paper-2)';
+  $('#scans').append(d); return d;
+}
+async function uploadTemplate(files) {
+  if (!files.length) return;
+  note('#msg1', '');
+  const marks = files.map(addScan);
+  const fd = new FormData(); files.forEach(f => fd.append('files', f));
+  try {
+    const r = await api(`/jobs/${job}/template`, { method: 'POST', body: fd });
+    marks.forEach(m => m.classList.add('done'));
+    S = r; render();
+    const L = r.last, bits = [`读到 <b>${L.glyphs}</b> 个字形`];
+    if (L.sentence_pages?.length) bits.push(`${L.sentence_pages.length} 页句子`);
+    let h = bits.join('，') + '。';
+    if (L.errors?.length) h += ' ' + L.errors.map(esc).join('；');
+    note('#msg1', h);
+    $('#s2').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth' });
+    scheduleBuild(200);
+  } catch (e) {
+    marks.forEach(m => m.remove());
+    note('#msg1', esc(e.message) + ' 请确认四个角的方块都拍进来了，光线均匀，再试一次。', true);
+  }
+}
+async function uploadFree(file) {
+  if (!file) return;
+  const tr = $('#transcript').value.trim();
+  if (!tr) return note('#msg1', '先在文字框里填上你写的内容。', true);
+  $('#freeName').textContent = file.name;
+  const fd = new FormData(); fd.append('file', file); fd.append('transcript', tr);
+  try {
+    const r = await api(`/jobs/${job}/freeform`, { method: 'POST', body: fd });
+    S = r; render();
+    note('#msg1', `读到 <b>${r.last.glyphs}</b> 个字形，匹配 ${r.last.lines} 行；${r.last.skipped_joined} 个连笔字符被跳过。`);
+    scheduleBuild(200);
+  } catch (e) { note('#msg1', esc(e.message), true); }
+}
+
+/* ------------------------------------------------------------ step 2 */
+const glyphUrl = (sid, extra = '') => `/api/jobs/${job}/glyph/${sid}.png?cell=1&ink=${dark() ? 'light' : 'dark'}&v=${S.rev}${extra}`;
+
+function renderBoard() {
+  const b = $('#board');
+  if (!b.children.length) {
+    b.innerHTML = S.chars.map(c => `<button class="cellb miss" data-c="${esc(c)}" aria-label="字符 ${esc(c)}"><span class="big">${esc(c)}</span></button>`).join('');
+  }
+  let i = 0;
+  $$('.cellb', b).forEach(el => {
+    const c = el.dataset.c, p = S.per_char[c];
+    if (p && p.enabled > 0 && p.thumb) {
+      const key = c + p.thumb + S.rev;
+      if (el.dataset.k === key) return;
+      const fresh = !flags.shown.has(c);
+      el.dataset.k = key; el.className = 'cellb' + (fresh && !reduce ? ' stamp' : '');
+      el.style.setProperty('--i', i++);
+      el.innerHTML = `<span class="chr">${esc(c)}</span><img alt="" src="${glyphUrl(p.thumb)}">` + (p.enabled > 1 ? `<span class="n">${p.enabled}</span>` : '');
+      flags.shown.add(c);
+    } else if (el.dataset.k) {
+      delete el.dataset.k; flags.shown.delete(c);
+      el.className = 'cellb miss'; el.innerHTML = `<span class="big">${esc(c)}</span>`;
+    }
+  });
+}
+function countTo(el, to) {
+  const from = +el.dataset.v || 0; el.dataset.v = to;
+  const set = n => el.firstChild.nodeValue = n;
+  if (reduce || from === to) return set(to);
+  const t0 = performance.now(), d = 700;
+  (function f(n) { const p = Math.min(1, (n - t0) / d); set(Math.round(from + (to - from) * (1 - Math.pow(1 - p, 3)))); if (p < 1) requestAnimationFrame(f); })(t0);
+}
+const METERS = {
+  letter_gap: ['字母间距', 0, 1.2, .1, .45, v => v.toFixed(2)],
+  word_gap: ['单词间距', 0, 2, .45, .9, v => v.toFixed(2)],
+  slant: ['倾斜', -25, 25, -4, 12, v => v.toFixed(0) + '°'],
+  cap_ratio: ['大写高度', 1, 3, 1.5, 2.1, v => v.toFixed(2) + '×'],
+  baseline_jitter: ['基线起伏', 0, .2, .02, .08, v => v.toFixed(2)],
+  size_jitter: ['大小起伏', 0, .3, .04, .14, v => v.toFixed(2)],
+};
+function renderProfile() {
+  const host = $('#prof');
+  if (!S.profile?.length) {
+    host.innerHTML = '<p class="empty">还没有句子样本。上传句子页（或自由书写页）后，这里会显示你的字距、大小和倾斜。</p>';
+    return;
+  }
+  const by = Object.fromEntries(S.profile.map(p => [p.key, p.value]));
+  host.innerHTML = Object.entries(METERS).filter(([k]) => by[k] != null).map(([k, [lab, lo, hi, a, b, f]]) => {
+    const pos = x => Math.max(0, Math.min(100, (x - lo) / (hi - lo) * 100));
+    return `<div class="meter"><span class="k">${lab}</span><div class="track" title="灰色区域是常见范围"><span class="typ" style="left:${pos(a)}%;width:${pos(b) - pos(a)}%"></span><span class="you" style="left:0" data-to="${pos(by[k])}"></span></div><span class="v">${f(by[k])}</span></div>`;
+  }).join('') + `<p class="summary">${summarize(by)}</p>`;
+  requestAnimationFrame(() => requestAnimationFrame(() => $$('.you', host).forEach(y => y.style.left = y.dataset.to + '%')));
+}
+function summarize(by) {
+  const p = [];
+  if (by.letter_gap != null) p.push(by.letter_gap < .2 ? '你写得很紧凑' : by.letter_gap > .45 ? '你的字母之间留得比较松' : '你的字距适中');
+  if (by.slant != null) p.push(Math.abs(by.slant) < 3 ? '字基本是直立的' : by.slant > 0 ? '字向右倾斜' : '字向左倾斜');
+  if (by.cap_ratio != null) p.push(`大写字母约为小写的 ${by.cap_ratio.toFixed(1)} 倍高`);
+  return p.join('，') + '。';
+}
+function renderNotes() {
+  const bits = [];
+  if (S.suspect) bits.push(`有 <b>${S.suspect}</b> 个从句子里切出的字形看起来像别的字，已自动忽略。`);
+  const weak = (S.text_sources || []).filter(s => s.weak);
+  if (weak.length) bits.push('有句子页写得太紧、字母连在一起，只用来测量单词间距。下次可以写松一点。');
+  if (S.missing.length && S.total) bits.push(`还缺：<b>${S.missing.map(esc).join(' ')}</b>。缺的字会用系统字体代替，补写后重新上传即可。`);
+  $('#notes2').innerHTML = bits.map(b => `<p class="note">${b}</p>`).join('');
+}
+
+/* drawer */
+let dChar = null, lastFocus = null;
+async function openDrawer(c) {
+  dChar = c; lastFocus = document.activeElement;
+  $('#dTitle').textContent = c;
+  $('#dHint').textContent = '点击一个写法可以停用或恢复它。';
+  $('#dGl').innerHTML = '';
+  $('#drawer').classList.add('on'); $('#dBg').classList.add('on'); $('#drawer').setAttribute('aria-hidden', 'false');
+  $('#dX').focus();
+  await fillDrawer();
+}
+async function fillDrawer() {
+  if (dChar == null) return;
+  const r = await api(`/jobs/${job}/glyphs/${dChar.codePointAt(0)}`);
+  if (!r.glyphs.length) { $('#dGl').innerHTML = '<p class="empty">这个字符还没有样本。</p>'; return; }
+  $('#dGl').innerHTML = r.glyphs.map(g => `<button class="g${g.enabled ? '' : ' off'}${g.suspect ? ' sus' : ''}${g.clipped ? ' clip' : ''}" data-sid="${g.sid}" ${g.suspect ? 'disabled' : ''} aria-pressed="${g.enabled}"><img alt="" src="${glyphUrl(g.sid)}"><small>${g.source === 'template' ? '格子页' : g.source.startsWith('sent') ? '句子页' : '自由书写'}${g.clipped ? ' · 笔画超出格子' : ''}</small></button>`).join('');
+}
+function closeDrawer() {
+  $('#drawer').classList.remove('on'); $('#dBg').classList.remove('on'); $('#drawer').setAttribute('aria-hidden', 'true');
+  dChar = null; lastFocus?.focus?.();
+}
+
+/* ------------------------------------------------------------ rail / locks */
+function renderRail() {
+  const unlocked2 = S.total > 0, unlocked3 = S.covered > 0;
+  $('#s2').dataset.locked = String(!unlocked2); $('#s3').dataset.locked = String(!unlocked3);
+  const done = { s1: S.total > 0, s2: S.covered > 0, s3: !!S.built };
+  $$('.rail li').forEach(li => li.classList.toggle('done', done[li.dataset.s]));
+  const n = Object.values(done).filter(Boolean).length;
+  $('#railFill').style.height = `calc((100% - 28px) * ${n / 3})`;
+}
+function spy() {
+  const lis = Object.fromEntries($$('.rail li').map(l => [l.dataset.s, l]));
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) Object.entries(lis).forEach(([k, l]) => l.classList.toggle('on', k === e.target.id));
+  }), { rootMargin: '-35% 0px -55% 0px' });
+  $$('.step').forEach(s => io.observe(s));
+}
+
+/* ------------------------------------------------------------ step 3 */
+let buildTimer = 0, building = false, again = false, face = null;
+const params = () => ({
+  family: $('#family').value.trim() || 'My Handwriting',
+  variants: +$('#rVar').value,
+  variation: $('#cAuto').checked ? 'auto' : +$('#rVary').value / 100,
+  weight: +$('#rW').value / 100,
+  spacing: +$('#rSp').value / 100,
+  baseline_snap: +$('#rBs').value / 100,
+  use_profile: $('#cProf').checked,
+  rotate: $('#cRot').checked,
+  kerning: $('#cKern').checked,
+});
+function scheduleBuild(ms = 550) {
+  clearTimeout(buildTimer);
+  if (!S || !S.enabled) return;
+  buildTimer = setTimeout(runBuild, ms);
+}
+async function runBuild() {
+  if (building) { again = true; return; }
+  building = true; $('#busy').classList.add('on'); note('#msg3', '');
+  try {
+    S = await post(`/jobs/${job}/build`, params());
+    await loadFace();
+    renderBuilt();
+  } catch (e) {
+    note('#msg3', esc(e.message), true);
+  } finally {
+    building = false; $('#busy').classList.remove('on');
+    if (again) { again = false; runBuild(); }
+  }
+}
+async function loadFace() {
+  const name = 'HF' + (++flags.built);
+  const f = new FontFace(name, `url(/api/jobs/${job}/font.woff2?v=${Date.now()})`);
+  await f.load(); document.fonts.add(f);
+  const old = face; face = name;
+  const ed = $('#ed');
+  if (!reduce && old) { ed.classList.add('swap'); await new Promise(r => setTimeout(r, 160)); }
+  ed.style.fontFamily = `"${name}", var(--hand)`;
+  ed.style.fontFeatureSettings = '"calt" 1, "kern" 1';
+  requestAnimationFrame(() => ed.classList.remove('swap'));
+}
+function renderBuilt() {
+  const r = S.built; if (!r) return;
+  $('#dlTtf').href = `/api/jobs/${job}/font.ttf`; $('#dlTtf').removeAttribute('aria-disabled');
+  $('#dlWoff').href = `/api/jobs/${job}/font.woff2`; $('#dlWoff').removeAttribute('aria-disabled');
+  const kb = n => (n / 1024).toFixed(0) + ' KB';
+  const a = r.applied || {};
+  $('#facts').innerHTML = [
+    `<li><b>${r.characters}</b> 个字符</li>`,
+    `<li><b>${r.variants}</b> 种写法轮换</li>`,
+    `<li><b>${r.real_total}</b> 个真实字形 + ${r.synthetic_total} 个衍生</li>`,
+    `<li><b>${r.kern_pairs}</b> 组字对微调</li>`,
+    a.profile ? `<li class="hi"><b>已按你的字距与大小排版</b></li>` : '',
+    `<li>TTF ${kb(r.sizes.ttf)} · WOFF2 ${kb(r.sizes.woff2)}</li>`,
+  ].join('');
+  if (r.missing?.length) note('#msg3', `缺少 ${r.missing.map(esc).join(' ')}，这些字符会用系统字体显示。`);
+  specimen();
+}
+let specChar = 'a';
+function specimen() {
+  const r = S.built; if (!r) return;
+  $('#spec').hidden = false;
+  const have = Object.keys(r.per_char).filter(c => /\S/.test(c));
+  if (!have.includes(specChar)) specChar = have[0];
+  const pick = ['a', 'e', 'g', 'k', 'R', 'S', 't', 'y', '&', '5'].filter(c => have.includes(c));
+  $('#chips').innerHTML = pick.map(c => `<button class="chip" aria-pressed="${c === specChar}" data-c="${esc(c)}">${esc(c)}</button>`).join('');
+  const n = r.per_char[specChar] ? Math.min(r.variants, 8) : 0;
+  $('#vars').innerHTML = Array.from({ length: n }, (_, k) => {
+    const ss = 'ss' + String(k + 1).padStart(2, '0');
+    return `<figure class="vcell" style="--i:${k}"><div style="font-family:'${face}',var(--hand);font-feature-settings:'${ss}' 1,'calt' 0">${esc(specChar)}</div><figcaption>${ss}</figcaption></figure>`;
+  }).join('');
+}
+
+/* ------------------------------------------------------------ render */
+function render() {
+  if (!S) return;
+  renderBoard(); renderNotes(); renderProfile(); renderRail();
+  countTo($('#covBig').firstChild ? $('#covBig') : $('#covBig'), S.covered);
+  $('#covTxt').innerHTML = S.total ? `个字符已收齐（共需 ${S.wanted} 个），一共 <span class="hl">${S.enabled}</span> 个可用字形` : '还没有上传样本';
+}
+
+/* ------------------------------------------------------------ wiring */
+function wire() {
+  const drop = $('#drop');
+  ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('on'); }));
+  ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('on'); }));
+  drop.addEventListener('drop', e => uploadTemplate([...e.dataTransfer.files]));
+  $('#file').addEventListener('change', e => { uploadTemplate([...e.target.files]); e.target.value = ''; });
+  $('#fileFree').addEventListener('change', e => { uploadFree(e.target.files[0]); e.target.value = ''; });
+
+  $('#board').addEventListener('click', e => { const b = e.target.closest('.cellb'); if (b) openDrawer(b.dataset.c); });
+  $('#dGl').addEventListener('click', async e => {
+    const g = e.target.closest('.g'); if (!g || g.disabled) return;
+    S = await post(`/jobs/${job}/toggle`, { sid: g.dataset.sid, enabled: g.classList.contains('off') });
+    await fillDrawer(); render(); scheduleBuild(900);
+  });
+  $('#dX').addEventListener('click', closeDrawer); $('#dBg').addEventListener('click', closeDrawer);
+  addEventListener('keydown', e => { if (e.key === 'Escape' && dChar != null) closeDrawer(); });
+
+  const bind = (id, out, fmt) => $(id).addEventListener('input', () => { $(out).textContent = fmt(+$(id).value); scheduleBuild(); });
+  bind('#rVar', '#oVar', v => v);
+  bind('#rW', '#oW', v => v > 0 ? '+' + v : String(v));
+  bind('#rSp', '#oSp', v => (v / 100).toFixed(2) + '×');
+  bind('#rBs', '#oBs', v => v + '%');
+  $('#rVary').addEventListener('input', () => { $('#cAuto').checked = false; syncVary(); scheduleBuild(); });
+  $('#cAuto').addEventListener('change', () => { syncVary(); scheduleBuild(); });
+  function syncVary() { $('#oVary').textContent = $('#cAuto').checked ? '自动' : ($('#rVary').value / 100).toFixed(2); }
+  ['#cProf', '#cRot', '#cKern'].forEach(i => $(i).addEventListener('change', () => scheduleBuild(200)));
+  $('#family').addEventListener('input', () => scheduleBuild(900));
+
+  const page = $('#page'), ed = $('#ed');
+  const DEF = ed.textContent;
+  ed.addEventListener('input', () => page.classList.toggle('empty', !ed.textContent.trim()));
+  ed.addEventListener('paste', e => { e.preventDefault(); document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain')); });
+  $('#rFs').addEventListener('input', e => { page.style.setProperty('--fs', e.target.value + 'px'); page.style.setProperty('--lh', Math.round(e.target.value * 1.5) + 'px'); });
+  $('#reset').addEventListener('click', () => { ed.textContent = DEF; page.classList.remove('empty'); });
+  page.classList.toggle('empty', !ed.textContent.trim());
+
+  $('#chips').addEventListener('click', e => { const c = e.target.closest('.chip'); if (c) { specChar = c.dataset.c; specimen(); } });
+
+  seg($('#segVar'), tplV, v => { tplV = v; templates(); });
+  seg($('#segSent'), tplS, v => { tplS = v; templates(); });
+  $('#start').addEventListener('click', e => { e.preventDefault(); $('#s1').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth' }); });
+}
+
+/* ------------------------------------------------------------ boot */
+(async function () {
+  hero(); compare(); wire(); spy();
+  try {
+    const [p] = await Promise.all([api('/prompt'), ensureJob()]);
+    job = S.id;
+    $('#transcript').value = p.lines.join('\n');
+    await templates();
+    render();
+    if (S.built) { try { await loadFace(); renderBuilt(); } catch {} }
+    else if (S.enabled) scheduleBuild(300);
+  } catch (e) {
+    note('#msg1', '服务暂时连不上：' + esc(e.message), true);
+  }
+})();
+})();

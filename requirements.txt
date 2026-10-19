@@ -1,0 +1,12 @@
+numpy
+scipy
+opencv-python-headless>=4.8
+pillow
+fonttools[woff]
+brotli
+fastapi
+uvicorn
+python-multipart
+uharfbuzz
+pypdfium2
+pillow-heif

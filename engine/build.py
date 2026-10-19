@@ -1,0 +1,472 @@
+"""Assemble a TrueType font (+WOFF2) from glyph samples.
+
+Features
+  * several real/synthetic variants per character
+  * OpenType `calt` rules that rotate the variants along the text in a long,
+    never-immediately-repeating pattern (state is carried across spaces)
+  * pair kerning measured from the actual ink shapes (`kern`)
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import random
+import re
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+from fontTools.agl import UV2AGL
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+from fontTools.fontBuilder import FontBuilder
+from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import ttProgram
+from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphCoordinates
+
+from .augment import synthesize
+from .charset import BASELINE_SITTERS, CHARS, CMAP_ALIASES
+from . import analysis
+from .samples import GlyphSample, compute_xheights, is_plausible, pick_diverse
+from .vectorize import mask_contours, to_truetype_contours
+
+UPM = 1000
+XH = 500
+
+
+@dataclass
+class BuildOptions:
+    family: str = "My Handwriting"
+    variants: int = 4          # 1..6
+    weight: float = 0.0        # -1 thinner .. +1 bolder
+    spacing: float = 1.0       # side bearing multiplier
+    baseline_snap: float = 0.6 # 0 keep natural bounce .. 1 snap to baseline
+    kerning: bool = True
+    rotate: bool = True        # calt variant rotation
+    seed: int = 1
+    variation: float | None = None  # synthesised variation: 0 none .. 1.5 max; None = auto (from profile)
+    profile: dict | None = None     # measured handwriting profile (see analysis.py)
+    use_profile: bool = True        # apply spacing / word gap / size calibration from the profile
+
+
+def glyph_name(ch: str) -> str:
+    return UV2AGL.get(ord(ch)) or f"uni{ord(ch):04X}"
+
+
+def vname(base: str, k: int) -> str:
+    return base if k == 0 else f"{base}.v{k}"
+
+
+# ---------------------------------------------------------------- selection
+
+def choose_variants(samples: list[GlyphSample], opts: BuildOptions):
+    """Return {char: [GlyphSample]*V} and per-char stats."""
+    compute_xheights(samples)
+    by_char: dict[str, list[GlyphSample]] = {}
+    for s in samples:
+        if s.enabled and not s.synthetic and not s.suspect and not s.weak:
+            by_char.setdefault(s.char, []).append(s)
+    chosen: dict[str, list[GlyphSample]] = {}
+    stats: dict[str, dict] = {}
+    V = opts.variants
+    for ch, cands in by_char.items():
+        good = [c for c in cands if not c.clipped and is_plausible(c)] or [c for c in cands if is_plausible(c)] or cands
+        real = pick_diverse(good, V)
+        out = list(real)
+        k = 0
+        while len(out) < V:
+            h = hashlib.md5(f"{opts.seed}:{ch}:{k}".encode()).digest()
+            rng = np.random.default_rng(int.from_bytes(h[:8], "little"))
+            out.append(synthesize(real[k % len(real)], rng, opts.variation))
+            k += 1
+        chosen[ch] = out
+        stats[ch] = {"real": len(real), "synthetic": V - len(real), "available": len(cands)}
+    return chosen, stats
+
+
+# ---------------------------------------------------------------- outlines
+
+def _outline(sample: GlyphSample, opts: BuildOptions, size_adj: dict | None = None):
+    """Return (contours [[(x,y,on)]], ink_w, y_top, y_bot) with ink left edge at x=0."""
+    xh = max(sample.xh_px, 1.0)
+    s = XH / xh
+    if size_adj and sample.source == "template":
+        s *= size_adj.get(sample.char, 1.0)
+    baseline = sample.baseline
+    if sample.char in BASELINE_SITTERS and opts.baseline_snap > 0:
+        off = float(np.clip(sample.ink_bottom - baseline, -0.6 * xh, 0.6 * xh))
+        baseline = baseline + opts.baseline_snap * off
+    level = float(np.clip(sample.level - 0.09 * opts.weight, 0.3, 0.7))
+    cs = mask_contours(sample.mask.astype(np.float32) / 255.0, level=level)
+    if not cs:
+        return None
+    allp = np.vstack([p for p, _ in cs])
+    x0 = allp[:, 0].min()
+    units = []
+    for p, hole in cs:
+        q = np.empty_like(p)
+        q[:, 0] = (p[:, 0] - x0) * s
+        q[:, 1] = (baseline - p[:, 1]) * s
+        units.append((q, hole))
+    tt = to_truetype_contours(units)
+    if not tt:
+        return None
+    ys = [pt[1] for c in tt for pt in c]
+    xs = [pt[0] for c in tt for pt in c]
+    return tt, max(xs), max(ys), min(ys)
+
+
+def _make_glyph(contours, dx: float) -> Glyph:
+    coords, flags, ends = [], [], []
+    for c in contours:
+        for x, y, on in c:
+            coords.append((round(x + dx), round(y)))
+            flags.append(1 if on else 0)
+        ends.append(len(coords) - 1)
+    g = Glyph()
+    if not coords:
+        g.numberOfContours = 0
+        return g
+    g.coordinates = GlyphCoordinates(coords)
+    g.flags = bytearray(flags)
+    g.endPtsOfContours = ends
+    g.numberOfContours = len(ends)
+    g.program = ttProgram.Program()
+    g.program.fromBytecode(b"")
+    return g
+
+
+# ---------------------------------------------------------------- kerning
+
+ROW0, ROW1, ROWSTEP = -320, 920, 8
+
+
+def _profiles(contours, dx: float, adv: float):
+    """Left/right ink profiles on a row grid (units), with a +-24 unit dilation."""
+    n = (ROW1 - ROW0) // ROWSTEP
+    sc = 4.0
+    wpx = int((adv + 40) / sc) + 2
+    canvas = np.zeros((n, wpx), np.uint8)
+    for c in contours:
+        pts = np.array([[(x + dx) / sc, (ROW1 - y) / ROWSTEP] for x, y, _ in c], np.float32)
+        cv2.fillPoly(canvas, [np.round(pts).astype(np.int32)], 255)  # even-odd
+    left = np.full(n, np.inf); right = np.full(n, -np.inf)
+    for r in range(n):
+        xs = np.where(canvas[r] > 0)[0]
+        if len(xs):
+            left[r] = xs.min() * sc; right[r] = (xs.max() + 1) * sc
+    w = 3
+    ld = np.full(n, np.inf); rd = np.full(n, -np.inf)
+    for r in range(n):
+        a, b = max(0, r - w), min(n, r + w + 1)
+        ld[r] = left[a:b].min(); rd[r] = right[a:b].max()
+    return ld, rd
+
+
+def _repad(glyphs: dict, old: float, new: float):
+    for g in glyphs.values():
+        for v in g["variants"]:
+            v["adv"] = v["adv"] - 2 * old + 2 * new
+            v["lsb"] = new
+        g["lsb"] = new
+        g["adv"] = g["variants"][0]["adv"]
+
+
+def compute_kerning(glyphs: dict[str, dict], pad: float, opts: BuildOptions):
+    chars = [c for c in glyphs if c != " "]
+    L, R, A = [], [], []
+    for c in chars:
+        g = glyphs[c]
+        ld, rd = _profiles(g["contours"], g["lsb"], g["adv"])
+        L.append(ld); R.append(rd); A.append(g["adv"])
+    L = np.array(L); R = np.array(R); A = np.array(A)
+    # gap[i, j] = min_y ( adv_i + left_j[y] - right_i[y] )
+    with np.errstate(invalid="ignore"):
+        d = A[:, None, None] + L[None, :, :] - R[:, None, :]
+    d[~np.isfinite(d)] = np.inf
+    gap = d.min(axis=2)
+    target = 2.0 * pad * 0.95
+    k = np.where(np.isfinite(gap), target - gap, 0.0)
+    k = np.clip(k, -0.22 * UPM, 70) * 0.75
+    pairs = []
+    for i, a in enumerate(chars):
+        for j, b in enumerate(chars):
+            if abs(k[i, j]) >= 8:
+                pairs.append((a, b, int(round(k[i, j]))))
+    return pairs
+
+
+# ---------------------------------------------------------------- rotation
+
+def _allowed(V: int, state: tuple) -> list[int]:
+    last = state[-1]
+    if V >= 3:
+        return [x for x in range(V) if x != last]
+    if len(state) >= 2 and state[-1] == state[-2]:
+        return [x for x in range(V) if x != last]
+    return list(range(V))
+
+
+def design_rotation(V: int, attempts: int = 400, seed: int = 11):
+    """Find a long cycle of variant choices.
+
+    The variant used for the next glyph depends on the variants of the previous
+    k glyphs (k is chosen so that there are ~100+ states). We walk the state
+    graph with a randomised Warnsdorff rule to get a long cycle: the same
+    pattern only repeats after `period` glyphs, and equal letters never get
+    the same variant twice in a row."""
+    import itertools
+    k = 3
+    while k < 7:
+        n = sum(1 for st in itertools.product(range(V), repeat=k)
+                if all(st[i + 1] in _allowed(V, st[:i + 1]) for i in range(k - 1)))
+        if n >= 100 or V >= 6:
+            break
+        k += 1
+    rng = random.Random(seed)
+
+    def succ(st):
+        return [st[1:] + (x,) for x in _allowed(V, st)]
+
+    best = None
+    for _ in range(attempts):
+        # start: k symbols that begin with 0
+        st = [0]
+        while len(st) < k:
+            st.append(rng.choice(_allowed(V, tuple(st))))
+        cur = tuple(st)
+        path, seen = [cur], {cur}
+        while True:
+            cand = [n for n in succ(cur) if n not in seen]
+            if not cand:
+                break
+            rng.shuffle(cand)
+            cand.sort(key=lambda n: sum(1 for m in succ(n) if m not in seen))
+            cur = cand[0]
+            path.append(cur); seen.add(cur)
+        closing = [j for j, p in enumerate(path) if p in succ(path[-1])]
+        if not closing:
+            continue
+        j = closing[0]
+        period = len(path) - j
+        if best is None or period > best[0]:
+            best = (period, path, j)
+        if period >= len(seen) and period > 0.9 * len(path):
+            pass
+    period, path, j = best
+    nxt = {p: path[i + 1][-1] for i, p in enumerate(path[:-1])}
+    nxt[path[-1]] = path[j][-1]
+    start = path[0]
+    prefix = {start[:i]: start[i] for i in range(1, k)}
+    seq = list(start)
+    stt = tuple(start)
+    for _ in range(60):
+        x = nxt[stt]
+        seq.append(x)
+        stt = stt[1:] + (x,)
+    return {"k": k, "next": nxt, "prefix": prefix, "period": period, "seq": seq[:60]}
+
+
+def rotation_fea(V: int, classes: dict[int, str], tables) -> str:
+    k = tables["k"]
+    lines = ["lookup HW_ROTATE {"]
+    for st, x in tables["next"].items():
+        ctx = " ".join(f"@V{c}" for c in st)
+        lines.append(f"  sub {ctx} @V0' by @V{x};")
+    for pre, x in sorted(tables["prefix"].items(), key=lambda kv: -len(kv[0])):
+        ctx = " ".join(f"@V{c}" for c in pre)
+        lines.append(f"  sub {ctx} @V0' by @V{x};")
+    lines.append("} HW_ROTATE;")
+    lines.append("feature calt { lookup HW_ROTATE; } calt;")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- main build
+
+def build_font(samples: list[GlyphSample], opts: BuildOptions, out_dir: str, basename: str):
+    V = max(1, min(6, int(opts.variants)))
+    opts.variants = V
+    prof = opts.profile if opts.use_profile else None
+    if opts.variation is None:
+        sj = (prof or {}).get("size_jitter")
+        used_variation = float(np.clip(0.6 + 0.4 * sj / 0.07, 0.6, 1.3)) if sj else 1.0
+    else:
+        used_variation = float(opts.variation)
+    opts_v = opts.variation
+    opts.variation = used_variation
+    chosen, stats = choose_variants(samples, opts)
+    opts.variation = opts_v
+    size_adj = analysis.size_adjustments(prof, samples)
+    if not chosen:
+        raise ValueError("No usable glyph samples.")
+
+    lg = (prof or {}).get("letter_gap")
+    pad = (float(np.clip(lg * XH / 2, 16, 95)) if lg is not None else 42.0) * opts.spacing
+    glyphs: dict[str, dict] = {}     # char -> {"variants": [...], contours/lsb/adv of v0}
+    all_top, all_bot = [], []
+    for ch, vs in chosen.items():
+        vlist = []
+        for s in vs:
+            o = _outline(s, opts, size_adj)
+            if o is None:
+                continue
+            tt, w, top, bot = o
+            adv = w + 2 * pad
+            vlist.append({"contours": tt, "lsb": pad, "adv": adv, "top": top, "bot": bot})
+            all_top.append(top); all_bot.append(bot)
+        if not vlist:
+            continue
+        while len(vlist) < V:                       # a variant failed to vectorise
+            vlist.append(vlist[len(vlist) % max(1, len(vlist))])
+        glyphs[ch] = {"variants": vlist, "contours": vlist[0]["contours"],
+                      "lsb": vlist[0]["lsb"], "adv": vlist[0]["adv"]}
+    if not glyphs:
+        raise ValueError("No glyph could be vectorised.")
+
+    # The measured gaps are between ink boxes, while the kerning pass tightens pairs by their
+    # closest points. Re-balance the side bearings so that the gaps this font produces for the
+    # letter pairs the person actually wrote (same frequencies) average what they really wrote.
+    pa = (prof or {}).get("pair_all")
+    if pa and opts.kerning:
+        pl = [(k[0], k[1], g, n) for k, (g, n) in pa.items() if k[0] in glyphs and k[1] in glyphs]
+        tot = float(sum(n for *_, n in pl)) or 1.0
+        target_gap = sum(g * n for _, _, g, n in pl) / tot * XH * opts.spacing
+        for _ in range(3):
+            km = {(a, b): v for a, b, v in compute_kerning(glyphs, pad, opts)}
+            pred = sum((2 * pad + km.get((a, b), 0)) * n for a, b, _, n in pl) / tot
+            if abs(pred - target_gap) < 3:
+                break
+            new_pad = float(np.clip(pad - (pred - target_gap) / 2, 10, 110))
+            _repad(glyphs, pad, new_pad)
+            pad = new_pad
+
+    low_adv = [g["adv"] for c, g in glyphs.items() if c.islower()]
+    med_adv = float(np.median(low_adv)) if low_adv else 400.0
+    wg = (prof or {}).get("word_gap")
+    if wg is not None:
+        space_adv = round(float(np.clip(wg * XH - 2 * pad, 150, 700)))
+    else:
+        space_adv = round(max(220.0, 0.62 * med_adv))
+
+    # ---- glyph table
+    order = [".notdef"]
+    metrics: dict[str, tuple[int, int]] = {".notdef": (500, 50)}
+    glyf: dict[str, Glyph] = {}
+    # .notdef: hollow box
+    box_out = [(50, 0, True), (50, 700, True), (450, 700, True), (450, 0, True)]
+    box_in = [(100, 50, True), (400, 50, True), (400, 650, True), (100, 650, True)]
+    glyf[".notdef"] = _make_glyph([box_out, box_in], 0)
+    cmap: dict[int, str] = {}
+    classes: dict[int, list[str]] = {k: [] for k in range(V)}
+    present = [c for c in CHARS if c in glyphs]
+
+    def add(name, glyph, adv, lsb):
+        order.append(name); glyf[name] = glyph; metrics[name] = (int(round(adv)), int(round(lsb)))
+
+    # space (variants carry the rotation state across words)
+    for k in range(V):
+        n = vname("space", k)
+        add(n, _make_glyph([], 0), space_adv, 0)
+        classes[k].append(n)
+    cmap[0x20] = "space"; cmap[0xA0] = "space"
+    for ch in present:
+        base = glyph_name(ch)
+        cmap[ord(ch)] = base
+        for k, v in enumerate(glyphs[ch]["variants"]):
+            n = vname(base, k)
+            g = _make_glyph(v["contours"], v["lsb"])
+            add(n, g, v["adv"], v["lsb"])
+            classes[k].append(n)
+    for cp, target in CMAP_ALIASES.items():
+        if target in glyphs:
+            cmap[cp] = glyph_name(target)
+
+    full_asc = int(max(850, max(all_top) + 40))            # never clip any glyph (Windows)
+    full_desc = int(max(260, -min(all_bot) + 40))
+    asc = int(max(820, np.percentile(all_top, 97) + 50))    # line spacing: ignore rare tall glyphs
+    desc = int(max(240, -np.percentile(all_bot, 3) + 50))
+    cap = int(np.median([glyphs[c]["variants"][0]["top"] for c in "HEBDF" if c in glyphs] or [700]))
+
+    fb = FontBuilder(UPM, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap(cmap)
+    fb.setupGlyf(glyf)
+    metrics = {n: (adv, (int(glyf[n].xMin) if glyf[n].numberOfContours else 0))
+               for n, (adv, _) in metrics.items()}
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=asc, descent=-desc, lineGap=0)
+    fam = re.sub(r"[^A-Za-z0-9 _-]", "", opts.family).strip() or "My Handwriting"
+    ps = re.sub(r"[^A-Za-z0-9]", "", fam) or "MyHandwriting"
+    fb.setupNameTable({
+        "familyName": fam, "styleName": "Regular", "fullName": fam,
+        "psName": ps + "-Regular", "uniqueFontIdentifier": f"{ps}-Regular-1.0",
+        "version": "Version 1.000", "copyright": "Generated from the owner's own handwriting.",
+    })
+    fb.setupOS2(sTypoAscender=asc, sTypoDescender=-desc, sTypoLineGap=0, usWinAscent=full_asc,
+                usWinDescent=full_desc, sxHeight=XH, sCapHeight=cap, achVendID="HNDW",
+                usWeightClass=400, fsType=0)
+    fb.setupPost(keepGlyphNames=True)
+    font = fb.font
+    font["OS/2"].version = 4
+    font["OS/2"].fsSelection |= (1 << 7)      # USE_TYPO_METRICS
+
+    # ---- OpenType features
+    fea = ["languagesystem DFLT dflt;", "languagesystem latn dflt;"]
+    rot_info = None
+    if V > 1:
+        for k in range(V):
+            fea.append(f"@V{k} = [{' '.join(classes[k])}];")
+        for k in range(1, V):          # ss01.. = "write everything with variant k+1"
+            fea.append(f"feature ss{k:02d} {{ sub @V0 by @V{k}; }} ss{k:02d};")
+    if opts.rotate and V > 1:
+        tables = design_rotation(V)
+        rot_info = {"period": tables["period"], "context": tables["k"], "preview_sequence": tables["seq"][:30]}
+        fea.append(rotation_fea(V, classes, tables))
+    kern_pairs = []
+    n_obs_pairs = 0
+    if opts.kerning:
+        kern_pairs = compute_kerning(glyphs, pad, opts)
+        obs = (prof or {}).get("pair_gaps") or {}
+        if obs:
+            km = {(a, b): v for a, b, v in kern_pairs}
+            for pair, (g, n) in obs.items():
+                a, b = pair[0], pair[1]
+                if a not in glyphs or b not in glyphs or n < 2:
+                    continue
+                target = g * XH - 2 * pad
+                km[(a, b)] = int(round(np.clip(0.5 * km.get((a, b), 0) + 0.5 * target, -0.22 * UPM, 120)))
+                n_obs_pairs += 1
+            kern_pairs = [(a, b, v) for (a, b), v in km.items() if abs(v) >= 6]
+        used = sorted({c for a, b, _ in kern_pairs for c in (a, b)})
+        for c in used:
+            base = glyph_name(c)
+            fea.append(f"@K_{base} = [{' '.join(vname(base, k) for k in range(V))}];")
+        fea.append("feature kern {")
+        for a, b, v in kern_pairs:
+            fea.append(f"  pos @K_{glyph_name(a)} @K_{glyph_name(b)} {v};")
+        fea.append("} kern;")
+    addOpenTypeFeaturesFromString(font, "\n".join(fea))
+
+    import os
+    os.makedirs(out_dir, exist_ok=True)
+    ttf = os.path.join(out_dir, basename + ".ttf")
+    font.save(ttf)
+    woff2 = os.path.join(out_dir, basename + ".woff2")
+    f2 = TTFont(ttf)
+    f2.flavor = "woff2"
+    f2.save(woff2)
+
+    missing = [c for c in CHARS if c not in glyphs]
+    report = {
+        "family": fam, "variants": V, "glyph_count": len(order),
+        "characters": len(present), "missing": missing,
+        "per_char": {c: stats[c] for c in present},
+        "real_total": sum(stats[c]["real"] for c in present),
+        "synthetic_total": sum(stats[c]["synthetic"] for c in present),
+        "kern_pairs": len(kern_pairs), "rotation": rot_info,
+        "applied": {"profile": bool(prof), "pad": round(pad, 1), "space": int(space_adv),
+                    "variation": round(used_variation, 2), "size_adjusted_chars": len(size_adj),
+                    "observed_pairs": n_obs_pairs},
+        "files": {"ttf": ttf, "woff2": woff2},
+        "sizes": {"ttf": os.path.getsize(ttf), "woff2": os.path.getsize(woff2)},
+    }
+    return report

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HandFont · 把你的手写变成字体</title>
+<meta name="description" content="拍几页手写，几十秒得到可安装的个人字体。同一个字母有多种写法，自动轮换。">
+<link rel="preload" href="/fonts/demo-hand.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="mark"><b>HandFont</b><span>把你的手写变成字体</span></div>
+    <div class="hero-stage">
+      <h1 class="hero-line" id="heroLine" aria-label="Write it once. Type it forever.">
+        <span class="ink" id="heroInk" aria-hidden="true">Write it once.<br>Type it forever.</span>
+        <svg class="nib" id="nib" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 42 L10 28 L34 4 L44 14 L20 38 Z" fill="currentColor"/><path d="M6 42 L14 36" stroke="var(--paper)" stroke-width="2"/></svg>
+      </h1>
+      <p class="hero-sub">抄几行字，拍张照。我们量出你的字形、字距和大小比例，生成一套可以安装的字体——同一个字母有好几种写法，打出来的文字不会千篇一律。</p>
+      <div class="hero-cta">
+        <a class="btn hi" href="#s1" id="start">开始制作</a>
+        <span style="color:var(--ink-2);font-size:14px">不需要注册 · 照片和字体 6 小时后自动删除</span>
+      </div>
+    </div>
+    <div class="compare" aria-label="对比示意">
+      <div class="row"><div class="lab"><b>普通字体</b>每个字母只有一种样子</div><div class="txt" id="cmpFixed">little letters, all alike</div></div>
+      <div class="row"><div class="lab"><b>轮换变体</b>同一字母每次写法不同（示意）</div><div class="txt" id="cmpRot">little letters, all alike</div></div>
+    </div>
+  </div>
+</header>
+
+<div class="wrap layout">
+  <nav class="rail" aria-label="步骤">
+    <ol>
+      <span class="fill" id="railFill"></span>
+      <li data-s="s1"><span class="dot">1</span><a href="#s1">写下来<small>下载模板，手写后拍照</small></a></li>
+      <li data-s="s2"><span class="dot">2</span><a href="#s2">看识别结果<small>检查哪些字已经收齐</small></a></li>
+      <li data-s="s3"><span class="dot">3</span><a href="#s3">拿到字体<small>预览、微调、下载</small></a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <!-- 1 -->
+    <section class="step" id="s1">
+      <h2>先写，再拍</h2>
+      <p class="lede">模板里有两种页：格子页收集每个字母的单独写法，句子页让你抄连贯的句子。我们靠句子量出字母之间的间距、单词间距和字母的相对大小。</p>
+
+      <div class="papers">
+        <figure class="paper"><img id="pgGrid" alt="格子页预览" width="300" height="424"><figcaption><b>格子页</b>每格写一个字，写在虚线基线上</figcaption></figure>
+        <figure class="paper"><img id="pgSent" alt="句子页预览" width="300" height="424"><figcaption><b>句子页</b>照着灰色提示，在下面的线上抄一遍</figcaption></figure>
+      </div>
+
+      <div class="tplbar">
+        <div class="field"><span class="lbl">格子页每个字写几遍</span>
+          <div class="seg" id="segVar" role="group" aria-label="遍数"><span class="pill"></span>
+            <button type="button" data-v="1" aria-pressed="false">1 遍</button><button type="button" data-v="2" aria-pressed="true">2 遍</button><button type="button" data-v="3" aria-pressed="false">3 遍</button></div></div>
+        <div class="field"><span class="lbl">句子页</span>
+          <div class="seg" id="segSent" role="group" aria-label="句子页数"><span class="pill"></span>
+            <button type="button" data-v="0" aria-pressed="false">不要</button><button type="button" data-v="1" aria-pressed="true">1 页</button><button type="button" data-v="2" aria-pressed="false">2 页</button></div></div>
+        <span class="total" id="tplTotal"></span>
+        <a class="btn ink" id="dlTpl" href="/api/template.pdf" download>下载模板 PDF</a>
+      </div>
+
+      <label class="drop" id="drop" for="file">
+        <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M24 34V10M14 20l10-10 10 10"/><path d="M8 34v6h32v-6"/></svg>
+        <b>把写好的照片或扫描件拖到这里</b>
+        <span>可以一次选多张。支持 JPG、PNG、HEIC，或整份 PDF。四个角的黑白方块要拍进来。</span>
+        <input class="sr" id="file" type="file" accept="image/*,.pdf,.heic" multiple>
+      </label>
+      <div class="scans" id="scans"></div>
+      <div id="msg1" aria-live="polite"></div>
+
+      <details class="alt">
+        <summary>不想用模板？在任意纸上抄一段话也行</summary>
+        <p>在白纸或横线纸上抄下面的文字（或你自己的文字，把它如实填在框里），拍照上传。连笔的字符会被跳过。</p>
+        <textarea class="tr" id="transcript" spellcheck="false" aria-label="你写的内容"></textarea>
+        <div class="hero-cta" style="margin-top:12px"><label class="btn small" for="fileFree">选择照片</label><input class="sr" id="fileFree" type="file" accept="image/*,.heic"><span id="freeName" style="font-size:14px;color:var(--ink-2)"></span></div>
+      </details>
+    </section>
+
+    <!-- 2 -->
+    <section class="step" id="s2" data-locked="true">
+      <h2>我们读到了什么</h2>
+      <p class="lede">下面每一格都是从你的纸上切出来的字，不是替换成印刷体。红圈是还没收齐的字，点任意一格可以挑选或停用某个写法。</p>
+      <div class="stat"><div class="big" id="covBig">0<i>/83</i></div><span id="covTxt">还没有上传样本</span></div>
+      <div class="board" id="board" role="list"></div>
+      <div id="notes2"></div>
+
+      <div class="two">
+        <div class="card" id="profCard">
+          <h3>你的写字习惯</h3>
+          <p class="sub">从句子里量出来的，单位是你自己的 x 高度（小写字母的高度）。</p>
+          <div id="prof"></div>
+        </div>
+        <div class="card glossary">
+          <h3>这些数字有什么用</h3>
+          <p>字母间距决定每个字母左右留多少空白，单词间距决定空格宽度，大小比例让大写字母和有升部的字母保持你自己的高度。生成字体时会自动用上。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 -->
+    <section class="step" id="s3" data-locked="true">
+      <h2>试写，然后带走</h2>
+      <p class="lede">字体会在你停下调整后自动重新生成。在右边的纸上直接打字，看看它像不像你。</p>
+      <div class="bench">
+        <div class="ctrl">
+          <div class="field"><label for="family">字体名称</label><input type="text" id="family" value="My Handwriting" maxlength="40"></div>
+          <div class="rng"><div class="top"><span>变体数量</span><output id="oVar">4</output></div><input type="range" id="rVar" min="1" max="6" step="1" value="4" aria-label="变体数量"></div>
+          <div class="rng"><div class="top"><span>变体差异</span><output id="oVary">自动</output></div><input type="range" id="rVary" min="0" max="150" step="5" value="100" aria-label="变体差异"><label class="chk" style="margin-top:6px"><input type="checkbox" id="cAuto" checked><span>根据你的写法自动决定</span></label></div>
+          <div class="rng"><div class="top"><span>笔画粗细</span><output id="oW">0</output></div><input type="range" id="rW" min="-100" max="100" step="5" value="0" aria-label="笔画粗细"></div>
+          <div class="rng"><div class="top"><span>字间距</span><output id="oSp">1.0×</output></div><input type="range" id="rSp" min="50" max="200" step="5" value="100" aria-label="字间距"></div>
+          <div class="rng"><div class="top"><span>基线吸附</span><output id="oBs">60%</output></div><input type="range" id="rBs" min="0" max="100" step="5" value="60" aria-label="基线吸附"></div>
+          <label class="chk"><input type="checkbox" id="cProf" checked><span>按我的写字习惯排版<small>使用第 2 步测得的间距和大小比例</small></span></label>
+          <label class="chk"><input type="checkbox" id="cRot" checked><span>自动轮换变体<small>关闭后每个字母固定一种写法</small></span></label>
+          <label class="chk"><input type="checkbox" id="cKern" checked><span>字对微调（kern）</span></label>
+        </div>
+
+        <div class="desk">
+          <div class="page empty" id="page">
+            <div class="busy" id="busy"><i></i><span>正在生成…</span></div>
+            <div class="ed" id="ed" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="试写区">Hello, this is my handwriting. Aaaa bbbb — every letter is a little different!</div>
+          </div>
+          <div class="pagebar">
+            <label>字号<input type="range" id="rFs" min="24" max="96" value="46" aria-label="字号"></label>
+            <button class="link" id="reset" type="button">恢复示例文字</button>
+          </div>
+          <div id="msg3" aria-live="polite"></div>
+          <div class="dl">
+            <a class="btn hi" id="dlTtf" aria-disabled="true">下载 TTF（安装到电脑）</a>
+            <a class="btn" id="dlWoff" aria-disabled="true">下载 WOFF2（网页用）</a>
+          </div>
+          <ul class="facts" id="facts"></ul>
+
+          <div class="spec" id="spec" hidden>
+            <h3>同一个字母的多种写法</h3>
+            <p>选一个字符，看它的每个变体。这些变体通过 OpenType 的 calt 自动轮换，也可以用样式集 ss01、ss02… 手动指定。</p>
+            <div class="in" id="chips"></div>
+            <div class="vars" id="vars"></div>
+          </div>
+
+          <details class="install">
+            <summary>怎么安装和使用</summary>
+            <ul>
+              <li>Windows / macOS：双击 TTF 文件，点“安装”。重启 Word、Pages 等应用后在字体列表里选择。</li>
+              <li>网页：把 WOFF2 放到网站里，用 <code>@font-face</code> 引用，文字自然会轮换变体。</li>
+              <li>没有收集到的字符会自动用系统字体代替，补写后重新上传即可。</li>
+              <li>请只上传你自己的笔迹。</li>
+            </ul>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer><div class="wrap"><span>HandFont：字形来自你的真实笔迹，变体由真实样本和轻微的笔画扰动生成。</span><span>界面字体 Schibsted Grotesk、示例手写体 Patrick Hand，均为 SIL OFL 授权。</span></div></footer>
+
+<div class="drawer-bg" id="dBg"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="dTitle">
+  <button class="x" id="dX" aria-label="关闭">×</button>
+  <h3 id="dTitle"></h3>
+  <p class="hint" id="dHint"></p>
+  <div class="gl" id="dGl"></div>
+</aside>
+
+<script src="/app.js"></script>
+</body>
+</html>
