@@ -29,7 +29,9 @@ function hero() {
   ink.style.clipPath = 'none';
   ink.innerHTML = rows.map(t => `<span class="ln" style="display:block;white-space:nowrap">${t}</span>`).join('');
   const lns = $$('.ln', ink);
-  if (reduce) { line.classList.add('done'); nib.remove(); return; }
+  const reveal = () => $$('.hero .rv').forEach(el => el.classList.add('in'));
+  if (reduce) { line.classList.add('done'); nib.remove(); reveal(); return; }
+  setTimeout(reveal, 4000); // in case the font never loads
   lns.forEach(l => l.style.clipPath = 'inset(-25% 100% -25% -3%)');
   const total = 2600, split = 0.42;
   const t0 = performance.now() + 350;
@@ -44,6 +46,7 @@ function hero() {
     const wob = Math.sin(now / 55) * 3;
     nib.style.opacity = t > 0 && t < 1.02 ? 1 : 0;
     nib.style.transform = `translate(${x - 4}px, ${y - nib.offsetHeight + wob}px) rotate(${Math.sin(now / 140) * 5}deg)`;
+    if (t > .72) reveal();
     if (t < 1.05) requestAnimationFrame(frame);
     else { line.classList.add('done'); lns.forEach(l => l.style.clipPath = ''); nib.style.opacity = 0; }
   }
@@ -53,8 +56,24 @@ function compare() {
   const text = 'little letters, all alike';
   $('#cmpFixed').textContent = text;
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - .5;
-  $('#cmpRot').innerHTML = [...text].map(c => c === ' ' ? ' ' :
-    `<span style="display:inline-block;transform:translateY(${(rnd() * 5).toFixed(1)}px) rotate(${(rnd() * 8).toFixed(1)}deg) scale(${(1 + rnd() * .12).toFixed(3)})">${esc(c)}</span>`).join('');
+  // letters start identical, then settle into their own shapes when the strip comes into view
+  $('#cmpRot').innerHTML = [...text].map((c, k) => c === ' ' ? ' ' :
+    `<span style="--k:${k};--t:translateY(${(rnd() * 5).toFixed(1)}px) rotate(${(rnd() * 8).toFixed(1)}deg) scale(${(1 + rnd() * .12).toFixed(3)})">${esc(c)}</span>`).join('');
+  const cmp = $('.compare');
+  if (reduce) return cmp.classList.add('in');
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) { setTimeout(() => cmp.classList.add('in'), 900); io.disconnect(); }
+  }), { threshold: .6 });
+  io.observe(cmp);
+}
+
+/* small ink burst where a primary button is pressed */
+function spark(e) {
+  if (reduce || !e.clientX) return;
+  const s = document.createElement('span'); s.className = 'spark';
+  s.style.left = e.clientX + 'px'; s.style.top = e.clientY + 'px';
+  s.innerHTML = Array.from({ length: 8 }, (_, k) => `<i style="--a:${k * 45 + 22}deg"></i>`).join('');
+  document.body.append(s); setTimeout(() => s.remove(), 650);
 }
 
 /* ------------------------------------------------------------ state */
@@ -229,7 +248,7 @@ async function fillDrawer() {
   if (dChar == null) return;
   const r = await api(`/jobs/${job}/glyphs/${dChar.codePointAt(0)}`);
   if (!r.glyphs.length) { $('#dGl').innerHTML = '<p class="empty">这个字符还没有样本。</p>'; return; }
-  $('#dGl').innerHTML = r.glyphs.map(g => `<button class="g${g.enabled ? '' : ' off'}${g.suspect ? ' sus' : ''}${g.clipped ? ' clip' : ''}" data-sid="${g.sid}" ${g.suspect ? 'disabled' : ''} aria-pressed="${g.enabled}"><img alt="" src="${glyphUrl(g.sid)}"><small>${g.source === 'template' ? '格子页' : g.source.startsWith('sent') ? '句子页' : '自由书写'}${g.clipped ? ' · 笔画超出格子' : ''}</small></button>`).join('');
+  $('#dGl').innerHTML = r.glyphs.map((g, i) => `<button style="--i:${i}" class="g${g.enabled ? '' : ' off'}${g.suspect ? ' sus' : ''}${g.clipped ? ' clip' : ''}" data-sid="${g.sid}" ${g.suspect ? 'disabled' : ''} aria-pressed="${g.enabled}"><img alt="" src="${glyphUrl(g.sid)}"><small>${g.source === 'template' ? '格子页' : g.source.startsWith('sent') ? '句子页' : '自由书写'}${g.clipped ? ' · 笔画超出格子' : ''}</small></button>`).join('');
 }
 function closeDrawer() {
   $('#drawer').classList.remove('on'); $('#dBg').classList.remove('on'); $('#drawer').setAttribute('aria-hidden', 'true');
@@ -248,6 +267,7 @@ function renderRail() {
 function spy() {
   const lis = Object.fromEntries($$('.rail li').map(l => [l.dataset.s, l]));
   const io = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) e.target.classList.add('seen');
     if (e.isIntersecting) Object.entries(lis).forEach(([k, l]) => l.classList.toggle('on', k === e.target.id));
   }), { rootMargin: '-35% 0px -55% 0px' });
   $$('.step').forEach(s => io.observe(s));
@@ -273,7 +293,7 @@ function scheduleBuild(ms = 550) {
 }
 async function runBuild() {
   if (building) { again = true; return; }
-  building = true; $('#busy').classList.add('on'); note('#msg3', '');
+  building = true; $('#busy').classList.add('on'); $('#page').classList.add('working'); note('#msg3', '');
   try {
     S = await post(`/jobs/${job}/build`, params());
     await loadFace();
@@ -281,7 +301,7 @@ async function runBuild() {
   } catch (e) {
     note('#msg3', esc(e.message), true);
   } finally {
-    building = false; $('#busy').classList.remove('on');
+    building = false; $('#busy').classList.remove('on'); $('#page').classList.remove('working');
     if (again) { again = false; runBuild(); }
   }
 }
@@ -332,13 +352,19 @@ function specimen() {
 function render() {
   if (!S) return;
   renderBoard(); renderNotes(); renderProfile(); renderRail();
-  countTo($('#covBig').firstChild ? $('#covBig') : $('#covBig'), S.covered);
+  countTo($('#covBig'), S.covered);
+  $('#covFill').style.setProperty('--p', S.wanted ? Math.min(1, S.covered / S.wanted) : 0);
   $('#covTxt').innerHTML = S.total ? `个字符已收齐（共需 ${S.wanted} 个），一共 <span class="hl">${S.enabled}</span> 个可用字形` : '还没有上传样本';
 }
 
 /* ------------------------------------------------------------ wiring */
 function wire() {
   const drop = $('#drop');
+  drop.addEventListener('pointermove', e => {
+    const r = drop.getBoundingClientRect();
+    drop.style.setProperty('--mx', e.clientX - r.left + 'px'); drop.style.setProperty('--my', e.clientY - r.top + 'px');
+  });
+  document.addEventListener('click', e => { if (e.target.closest('.btn.hi, .btn.ink, #dlWoff')) spark(e); });
   ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('on'); }));
   ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('on'); }));
   drop.addEventListener('drop', e => uploadTemplate([...e.dataTransfer.files]));

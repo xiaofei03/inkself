@@ -7,6 +7,7 @@
 <meta name="description" content="拍几页手写，几十秒得到可安装的个人字体。同一个字母有多种写法，自动轮换。">
 <link rel="preload" href="/fonts/demo-hand.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
+<script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
 
@@ -18,13 +19,13 @@
         <span class="ink" id="heroInk" aria-hidden="true">Write it once.<br>Type it forever.</span>
         <svg class="nib" id="nib" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 42 L10 28 L34 4 L44 14 L20 38 Z" fill="currentColor"/><path d="M6 42 L14 36" stroke="var(--paper)" stroke-width="2"/></svg>
       </h1>
-      <p class="hero-sub">抄几行字，拍张照。我们量出你的字形、字距和大小比例，生成一套可以安装的字体——同一个字母有好几种写法，打出来的文字不会千篇一律。</p>
-      <div class="hero-cta">
+      <p class="hero-sub rv" style="--d:0">抄几行字，拍张照。我们量出你的字形、字距和大小比例，生成一套可以安装的字体——同一个字母有好几种写法，打出来的文字不会千篇一律。</p>
+      <div class="hero-cta rv" style="--d:1">
         <a class="btn hi" href="#s1" id="start">开始制作</a>
-        <span style="color:var(--ink-2);font-size:14px">不需要注册 · 照片和字体 6 小时后自动删除</span>
+        <span class="hero-note">不需要注册 · 照片和字体 6 小时后自动删除</span>
       </div>
     </div>
-    <div class="compare" aria-label="对比示意">
+    <div class="compare rv" style="--d:2" aria-label="对比示意">
       <div class="row"><div class="lab"><b>普通字体</b>每个字母只有一种样子</div><div class="txt" id="cmpFixed">little letters, all alike</div></div>
       <div class="row"><div class="lab"><b>轮换变体</b>同一字母每次写法不同（示意）</div><div class="txt" id="cmpRot">little letters, all alike</div></div>
     </div>
@@ -84,7 +85,7 @@
     <section class="step" id="s2" data-locked="true">
       <h2>我们读到了什么</h2>
       <p class="lede">下面每一格都是从你的纸上切出来的字，不是替换成印刷体。红圈是还没收齐的字，点任意一格可以挑选或停用某个写法。</p>
-      <div class="stat"><div class="big" id="covBig">0<i>/83</i></div><span id="covTxt">还没有上传样本</span></div>
+      <div class="stat"><div class="big" id="covBig">0<i>/83</i></div><span id="covTxt">还没有上传样本</span><div class="covbar" aria-hidden="true"><i id="covFill"></i></div></div>
       <div class="board" id="board" role="list"></div>
       <div id="notes2"></div>
 
