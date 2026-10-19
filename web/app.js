@@ -117,6 +117,32 @@ function compare() {
     if (e.isIntersecting) { setTimeout(() => cmp.classList.add('in'), 900); io.disconnect(); }
   }), { threshold: .6 });
   io.observe(cmp);
+  heroLife();
+}
+
+/* the specimen sheet keeps re-inking: every few seconds the variant letters re-roll,
+   and the sheets lean slightly toward the pointer */
+function heroLife() {
+  const vr = $('.var-row');
+  vr.innerHTML = '<span><i>a</i></span>'.repeat(4);
+  const roll = () => `translateY(${(Math.random() * 6 - 3).toFixed(1)}px) rotate(${(Math.random() * 14 - 7).toFixed(1)}deg) scale(${(.9 + Math.random() * .2).toFixed(3)}) skewX(${(Math.random() * 10 - 5).toFixed(1)}deg)`;
+  const glyphs = $$('i', vr);
+  const reroll = () => {
+    glyphs.forEach((g, k) => setTimeout(() => g.style.setProperty('--t', roll()), k * 120));
+    $$('#cmpRot span').forEach(sp => sp.style.setProperty('--t', `translateY(${(Math.random() * 5 - 2.5).toFixed(1)}px) rotate(${(Math.random() * 8 - 4).toFixed(1)}deg) scale(${(.94 + Math.random() * .12).toFixed(3)})`));
+  };
+  reroll();
+  if (reduce) return;
+  let visible = true;
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; }).observe($('.hero'));
+  setInterval(() => { if (visible && !document.hidden) reroll(); }, 3200);
+  const art = $('#heroArt');
+  $('.hero').addEventListener('pointermove', e => {
+    const r = art.getBoundingClientRect();
+    const x = (e.clientX - (r.left + r.width / 2)) / innerWidth, y = (e.clientY - (r.top + r.height / 2)) / innerHeight;
+    art.style.setProperty('--ry', (x * 10).toFixed(2) + 'deg'); art.style.setProperty('--rx', (-y * 8).toFixed(2) + 'deg');
+  });
+  $('.hero').addEventListener('pointerleave', () => { art.style.setProperty('--ry', '0deg'); art.style.setProperty('--rx', '0deg'); });
 }
 
 /* small ink burst where a primary button is pressed */
@@ -222,8 +248,10 @@ const glyphUrl = (sid, extra = '') => `/api/jobs/${job}/glyph/${sid}.png?cell=1&
 function renderBoard() {
   const b = $('#board');
   if (!b.children.length) {
-    b.innerHTML = S.chars.map(c => `<button class="cellb miss" data-c="${esc(c)}" aria-label="字符 ${esc(c)}"><span class="big">${esc(c)}</span></button>`).join('');
+    b.innerHTML = S.chars.map((c, k) => `<button class="cellb miss" style="--i:${k}" data-c="${esc(c)}" aria-label="字符 ${esc(c)}"><span class="big">${esc(c)}</span></button>`).join('');
   }
+  const blank = !S.total;
+  b.classList.toggle('blank', blank); b.parentElement.classList.toggle('blank', blank);
   let i = 0;
   $$('.cellb', b).forEach(el => {
     const c = el.dataset.c, p = S.per_char[c];
@@ -318,11 +346,16 @@ function renderRail() {
 }
 function spy() {
   const lis = Object.fromEntries($$('.rail li').map(l => [l.dataset.s, l]));
-  const io = new IntersectionObserver(es => es.forEach(e => {
-    if (e.isIntersecting) e.target.classList.add('seen');
-    if (e.isIntersecting) Object.entries(lis).forEach(([k, l]) => l.classList.toggle('on', k === e.target.id));
-  }), { rootMargin: '-35% 0px -55% 0px' });
-  $$('.step').forEach(s => io.observe(s));
+  const steps = $$('.step');
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) e.target.classList.add('seen'); }), { threshold: .25 });
+  steps.forEach(s => io.observe(s));
+  // the active dot is whichever step holds the middle of the screen
+  const mark = () => {
+    const mid = innerHeight / 2;
+    const cur = steps.find(s => { const r = s.getBoundingClientRect(); return r.top <= mid && r.bottom > mid; });
+    Object.entries(lis).forEach(([k, l]) => l.classList.toggle('on', !!cur && k === cur.id));
+  };
+  addEventListener('scroll', mark, { passive: true }); addEventListener('resize', mark); mark();
   // the floating rail only appears once the hero has scrolled away
   new IntersectionObserver(([e]) => document.body.classList.toggle('past-hero', !e.isIntersecting), { threshold: .35 }).observe($('.hero'));
 }
@@ -425,7 +458,7 @@ function wire() {
   $('#file').addEventListener('change', e => { uploadTemplate([...e.target.files]); e.target.value = ''; });
   $('#fileFree').addEventListener('change', e => { uploadFree(e.target.files[0]); e.target.value = ''; });
 
-  $('#board').addEventListener('click', e => { const b = e.target.closest('.cellb'); if (b) openDrawer(b.dataset.c); });
+  $('#board').addEventListener('click', e => { const b = e.target.closest('.cellb'); if (b && S?.total) openDrawer(b.dataset.c); });
   $('#dGl').addEventListener('click', async e => {
     const g = e.target.closest('.g'); if (!g || g.disabled) return;
     S = await post(`/jobs/${job}/toggle`, { sid: g.dataset.sid, enabled: g.classList.contains('off') });

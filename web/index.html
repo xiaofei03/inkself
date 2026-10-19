@@ -7,7 +7,7 @@
 <link rel="icon" href="/logo-mark.svg" type="image/svg+xml">
 <meta name="description" content="拍几页手写，几十秒得到可安装的个人字体。同一个字母有多种写法，自动轮换。">
 <link rel="preload" href="/fonts/demo-hand.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/app.css?v=10">
+<link rel="stylesheet" href="/app.css?v=12">
 <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
@@ -15,6 +15,7 @@
 <header class="hero snap" id="top">
   <div class="wrap">
     <a class="mark" href="/" aria-label="笔迹 Inkself 首页"><img src="/logo-mark.svg" alt="" width="40" height="40"><b>笔迹</b><i>Inkself</i></a>
+    <div class="hero-grid">
     <div class="hero-stage">
       <h1 class="hero-line" id="heroLine" aria-label="Write it once. Type it forever.">
         <span class="ink" id="heroInk" aria-hidden="true">Write it once.<br>Type it forever.</span>
@@ -26,9 +27,15 @@
         <span class="hero-note">不需要注册 · 照片和字体 6 小时后自动删除</span>
       </div>
     </div>
-    <div class="compare rv" style="--d:2" aria-label="对比示意">
-      <div class="row"><div class="lab"><b>普通字体</b>每个字母只有一种样子</div><div class="txt" id="cmpFixed">little letters, all alike</div></div>
-      <div class="row"><div class="lab"><b>轮换变体</b>同一字母每次写法不同（示意）</div><div class="txt" id="cmpRot">little letters, all alike</div></div>
+    <div class="hero-art rv" style="--d:2" id="heroArt" aria-label="效果示意">
+      <img class="sheet back" id="artTpl" alt="" src="/api/template/page.png?page=0&variants=2&width=600">
+      <div class="sheet front compare">
+        <div class="row"><div class="lab"><b>普通字体</b></div><div class="txt" id="cmpFixed">little letters, all alike</div></div>
+        <div class="row"><div class="lab"><b>笔迹</b></div><div class="txt" id="cmpRot">little letters, all alike</div></div>
+        <div class="var-row" aria-hidden="true"><span>a</span><span>a</span><span>a</span><span>a</span></div>
+        <p class="var-cap">同一个 a 的四种写法，打字时自动轮换（示意）</p>
+      </div>
+    </div>
     </div>
   </div>
 </header>
@@ -46,6 +53,7 @@
   <main>
     <!-- 1 -->
     <section class="step snap" id="s1">
+      <div class="panel">
       <div class="s1-grid"><div class="s1-copy">
       <h2>先写，再拍</h2>
       <p class="lede">模板里有两种页：格子页收集每个字母的单独写法，句子页让你抄连贯的句子。我们靠句子量出字母之间的间距、单词间距和字母的相对大小。</p>
@@ -83,15 +91,17 @@
       </div>
 
       </div>
+      </div>
     </section>
 
     <!-- 2 -->
     <section class="step snap" id="s2" data-locked="true">
+      <div class="panel">
       <div class="s2-grid"><div class="s2-main">
       <h2>我们读到了什么</h2>
       <p class="lede">下面每一格都是从你的纸上切出来的字，不是替换成印刷体。红圈是还没收齐的字，点任意一格可以挑选或停用某个写法。</p>
       <div class="stat"><div class="big" id="covBig">0<i>/83</i></div><span id="covTxt">还没有上传样本</span><div class="covbar" aria-hidden="true"><i id="covFill"></i></div></div>
-      <div class="board" id="board" role="list"></div>
+      <div class="board-wrap"><div class="board" id="board" role="list"></div><div class="board-empty" id="boardEmpty"><b>你写的字会落在这里</b><span>上传第 1 步的照片后，每一格都会换成从你纸上切下来的字。</span><a class="btn small" href="#s1">去上传</a></div></div>
       <div id="notes2"></div>
       </div>
 
@@ -107,10 +117,12 @@
         </div>
       </div>
       </div>
+      </div>
     </section>
 
     <!-- 3 -->
     <section class="step snap" id="s3" data-locked="true">
+      <div class="panel">
       <h2>试写，然后带走</h2>
       <p class="lede">字体会在你停下调整后自动重新生成。在右边的纸上直接打字，看看它像不像你。</p>
       <div class="bench">
@@ -162,6 +174,7 @@
           </details>
         </aside>
       </div>
+      </div>
     </section>
   </main>
 </div>
@@ -176,6 +189,6 @@
   <div class="gl" id="dGl"></div>
 </aside>
 
-<script src="/app.js?v=5"></script>
+<script src="/app.js?v=7"></script>
 </body>
 </html>
