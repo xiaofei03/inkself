@@ -14,6 +14,7 @@ import numpy as np
 
 from .charset import BASELINE_SITTERS, CHARS, NARROW, TWO_PART, WIDE
 from .samples import GlyphSample
+from .scribble import is_scribbled, pen_width, texture
 from .template import ink_alpha
 
 _VALID = set(CHARS)
@@ -173,8 +174,9 @@ def _fcls(ch: str) -> float:
     return 0.5 if ch in NARROW else (1.7 if ch in WIDE else 1.0)
 
 
-def _align(blobs: list[Blob], chars: str, mw: float):
-    """DP alignment; returns list of (blob_indices, char_index, cost) for confident matches."""
+def _align(blobs: list[Blob], chars: str, mw: float, skipped: list | None = None):
+    """DP alignment; returns list of (blob_indices, char_index, cost) for confident matches.
+    Indices of blobs that match no character at all are appended to `skipped`."""
     n, m = len(blobs), len(chars)
     D = np.full((n + 1, m + 1), INF)
     back = {}
@@ -220,6 +222,8 @@ def _align(blobs: list[Blob], chars: str, mw: float):
             out.append(([op[1]], op[2], op[3]))
         elif op[0] == "m2":
             out.append(([op[1], op[1] + 1], op[2], op[3]))
+        elif op[0] == "skipb" and skipped is not None:
+            skipped.append(pi)
         i, j = pi, pj
     return out[::-1]
 
@@ -283,15 +287,22 @@ def extract_lines(alpha, lab, comp_blobs, bands, lines_txt, med_h, mw, source):
     spacing / size / rhythm of the writer can be measured afterwards."""
     samples: list[GlyphSample] = []
     records: list[dict] = []
-    info = {"lines": len(bands), "matched": 0, "skipped_joined": 0}
+    info = {"lines": len(bands), "matched": 0, "skipped_joined": 0, "scribbles": 0}
+    pen = pen_width(alpha > 0.5)
     for li, ((y0, y1), txt) in enumerate(zip(bands, lines_txt)):
         in_band = [Blob_copy(b) for b in comp_blobs
                    if y0 - 0.2 * med_h <= (b.y0 + b.y1) / 2 <= y1 + 0.2 * med_h]
         blobs = _merge_dots(in_band)
+        # a heavily scribbled-over mistake is ink that is not in the text: out before aligning
+        crossed = [b for b in blobs if _crossed_out(b, lab, med_h, pen, strict=True)]
+        blobs = [b for b in blobs if b not in crossed]
         words = txt.split()
         chars = "".join(words)
         word_of = [wi for wi, w in enumerate(words) for _ in w]
-        al = _align(blobs, chars, mw)
+        skipped: list[int] = []
+        al = _align(blobs, chars, mw, skipped)
+        # ink the alignment could not place in the text, and scribbled: a crossed-out attempt
+        crossed += [blobs[i] for i in skipped if _crossed_out(blobs[i], lab, med_h, pen)]
         good = [(bi, cj, c) for bi, cj, c in al if c < 1.15]
         info["skipped_joined"] += len(chars) - len(al)
         pts = []
@@ -323,10 +334,39 @@ def extract_lines(alpha, lab, comp_blobs, bands, lines_txt, med_h, mw, source):
                            "top": float(yy0), "bot": float(yy1), "base": float(base),
                            "blobs": len(bi), "cost": float(c)})
             info["matched"] += 1
+        for k, bl in enumerate(crossed):
+            m, cy0 = _cut(alpha, lab, [bl])
+            key = f"{source}:{li}:x{k}"
+            samples.append(GlyphSample(sid=key, key=key, char="", source=source, mask=m,
+                                       baseline=float(a * bl.cx + b0 - cy0), scribble=True))
+            info["scribbles"] += 1
         glyphs.sort(key=lambda g: g["j"])
         records.append({"source": source, "line": li, "slope": float(a), "glyphs": glyphs,
                         "xh": _line_xheight(alpha, y0, y1, glyphs, a, b0, med_h)})
     return samples, records, info
+
+
+def _cut(alpha, lab, sel):
+    ids = [i for bl in sel for i in bl.ids]
+    x0 = min(bl.x0 for bl in sel); x1 = max(bl.x1 for bl in sel)
+    yy0 = min(bl.y0 for bl in sel); yy1 = max(bl.y1 for bl in sel)
+    pad = 3
+    cy0, cy1 = max(0, yy0 - pad), min(alpha.shape[0], yy1 + pad)
+    cx0, cx1 = max(0, x0 - pad), min(alpha.shape[1], x1 + pad)
+    m = np.isin(lab[cy0:cy1, cx0:cx1], ids) * alpha[cy0:cy1, cx0:cx1]
+    return (m * 255).astype(np.uint8), cy0
+
+
+def _crossed_out(bl: Blob, lab, med_h: float, pen: float, strict: bool = False) -> bool:
+    """Letter-sized, not wide like a joined word, and scribbled. `strict` is for blobs that
+    the alignment has not rejected yet (joined letters and $ # @ also enclose holes)."""
+    if bl.h < 0.5 * med_h or bl.w > 2.2 * med_h or pen <= 0:
+        return False
+    sub = np.isin(lab[bl.y0:bl.y1, bl.x0:bl.x1], bl.ids)
+    t = texture(sub, pen)
+    if strict:
+        return t["small_holes"] >= 4 and t["width"] >= 1.15
+    return is_scribbled(t)
 
 
 def _line_xheight(alpha, y0, y1, glyphs, a, b0, med_h):

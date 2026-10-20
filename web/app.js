@@ -27,34 +27,131 @@ function hero() {
   const ink = $('#heroInk'), line = $('#heroLine'), nib = $('#nib');
   const rows = ['Write it once.', 'Type it forever.'];
   ink.style.clipPath = 'none';
-  ink.innerHTML = rows.map(t => `<span class="ln" style="display:block;white-space:nowrap">${t}</span>`).join('');
+  ink.innerHTML = rows.map(t => `<span class="ln">${t}</span>`).join('');
   const lns = $$('.ln', ink);
-  if (reduce) { line.classList.add('done'); nib.remove(); return; }
+  const reveal = () => $$('.hero .rv').forEach(el => el.classList.add('in'));
+  if (reduce) { line.classList.add('done'); nib.remove(); reveal(); return; }
+  setTimeout(reveal, 5200); // in case the font never loads
   lns.forEach(l => l.style.clipPath = 'inset(-25% 100% -25% -3%)');
-  const total = 2600, split = 0.42;
-  const t0 = performance.now() + 350;
-  function frame(now) {
-    const t = Math.max(0, now - t0) / total;
-    const p1 = Math.min(1, t / split), p2 = Math.min(1, Math.max(0, (t - split - 0.05) / (1 - split - 0.05)));
-    const ease = p => 1 - Math.pow(1 - p, 2.2);
-    const set = (l, p) => { l.style.clipPath = `inset(-25% ${100 - ease(p) * 103}% -25% -3%)`; };
-    set(lns[0], p1); set(lns[1], p2);
-    const active = p2 > 0 || p1 >= 1 ? 1 : 0, l = lns[active], p = ease(active ? p2 : p1);
-    const x = l.offsetLeft + p * l.offsetWidth, y = l.offsetTop + l.offsetHeight * 0.58;
-    const wob = Math.sin(now / 55) * 3;
-    nib.style.opacity = t > 0 && t < 1.02 ? 1 : 0;
-    nib.style.transform = `translate(${x - 4}px, ${y - nib.offsetHeight + wob}px) rotate(${Math.sin(now / 140) * 5}deg)`;
-    if (t < 1.05) requestAnimationFrame(frame);
-    else { line.classList.add('done'); lns.forEach(l => l.style.clipPath = ''); nib.style.opacity = 0; }
+
+  // Measure where the ink actually is, column by column, so the nib can ride the letters
+  // instead of gliding along a straight line.
+  function inkMap(l) {
+    const cs = getComputedStyle(l), fs = parseFloat(cs.fontSize);
+    const c = document.createElement('canvas'), g = c.getContext('2d');
+    const font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    g.font = font;
+    const m = g.measureText(l.textContent), W = Math.ceil(m.width) + 4, H = Math.ceil(fs * 1.6);
+    c.width = W; c.height = H; g.font = font; g.textBaseline = 'alphabetic';
+    const base = Math.round(fs * 1.15);
+    g.fillText(l.textContent, 0, base);
+    const px = g.getImageData(0, 0, W, H).data, top = new Float32Array(W), bot = new Float32Array(W), has = new Uint8Array(W);
+    for (let x = 0; x < W; x++) {
+      let t = -1, b = -1;
+      for (let y = 0; y < H; y++) if (px[(y * W + x) * 4 + 3] > 90) { if (t < 0) t = y; b = y; }
+      if (t >= 0) { has[x] = 1; top[x] = t - base; bot[x] = b - base; }
+    }
+    // pen time is spent on ink, and skips quickly over the gaps between letters and words
+    const cum = new Float32Array(W + 1);
+    for (let x = 0; x < W; x++) cum[x + 1] = cum[x] + (has[x] ? 1 : .18);
+    // where the baseline sits inside the DOM line box
+    const lh = l.getBoundingClientRect().height, asc = m.fontBoundingBoxAscent || fs * .9, desc = m.fontBoundingBoxDescent || fs * .25;
+    return { W, top, bot, has, cum, fs, baseY: (lh - asc - desc) / 2 + asc };
   }
-  document.fonts.load('40px DemoHand').finally(() => requestAnimationFrame(frame));
+  const xAt = (M, q) => { // inverse of the cumulative ink curve
+    const goal = q * M.cum[M.W]; let lo = 0, hi = M.W;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (M.cum[mid] < goal) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+
+  function start() {
+    const maps = lns.map(inkMap);
+    const hb = line.getBoundingClientRect();
+    const boxes = lns.map(l => { const r = l.getBoundingClientRect(); return { x: r.left - hb.left, y: r.top - hb.top }; });
+    const durs = maps.map(M => 1500 + M.cum[M.W] / M.fs * 260), gap = 260;
+    const total = durs[0] + gap + durs[1];
+    // an <svg> has no offsetWidth, so measure it; the nib tip is at (6, 42) of its 48-unit box
+    const { width: nw, height: nh } = nib.getBoundingClientRect();
+    let lastY = null;
+    const t0 = performance.now() + 300;
+    function frame(now) {
+      const el = Math.max(0, now - t0);
+      let k = 0, q = el / durs[0];
+      if (el > durs[0]) { k = 1; q = Math.max(0, (el - durs[0] - gap) / durs[1]); }
+      q = Math.min(1, q);
+      const M = maps[k], x = xAt(M, q);
+      lns.forEach((l, i) => {
+        const shown = i < k ? M.W + 99 : i > k ? 0 : x;
+        l.style.clipPath = i < k ? '' : `inset(-25% calc(100% - ${shown + 2}px) -25% -3%)`;
+      });
+      // inside a letter the tip scribbles between its top and bottom edge; between letters it lifts
+      let ty;
+      const xi = Math.min(M.W - 1, x);
+      if (M.has[xi]) {
+        const ph = (x / (M.fs * .085)) * Math.PI;
+        ty = M.top[xi] + (M.bot[xi] - M.top[xi]) * (.5 + .5 * Math.sin(ph));
+      } else ty = -M.fs * .42;
+      ty = lastY == null ? ty : lastY + (ty - lastY) * .45; lastY = ty;
+      const X = boxes[k].x + x, Y = boxes[k].y + M.baseY + ty;
+      const lift = M.has[xi] ? 0 : -6;
+      nib.style.opacity = el > 0 && el < total ? 1 : 0;
+      nib.style.transform = `translate(${X - nw * 6 / 48}px, ${Y - nh * 42 / 48 + lift}px) rotate(${(M.has[xi] ? -4 : 4) + Math.sin(now / 90) * 3}deg)`;
+      if (el > total * .78) reveal();
+      if (el < total + 80) requestAnimationFrame(frame);
+      else { line.classList.add('done'); lns.forEach(l => l.style.clipPath = ''); nib.style.opacity = 0; reveal(); }
+    }
+    requestAnimationFrame(frame);
+  }
+  document.fonts.load('40px DemoHand').then(start, start);
 }
 function compare() {
   const text = 'little letters, all alike';
   $('#cmpFixed').textContent = text;
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - .5;
-  $('#cmpRot').innerHTML = [...text].map(c => c === ' ' ? ' ' :
-    `<span style="display:inline-block;transform:translateY(${(rnd() * 5).toFixed(1)}px) rotate(${(rnd() * 8).toFixed(1)}deg) scale(${(1 + rnd() * .12).toFixed(3)})">${esc(c)}</span>`).join('');
+  // letters start identical, then settle into their own shapes when the strip comes into view
+  $('#cmpRot').innerHTML = [...text].map((c, k) => c === ' ' ? ' ' :
+    `<span style="--k:${k};--t:translateY(${(rnd() * 5).toFixed(1)}px) rotate(${(rnd() * 8).toFixed(1)}deg) scale(${(1 + rnd() * .12).toFixed(3)})">${esc(c)}</span>`).join('');
+  const cmp = $('.compare');
+  if (reduce) return cmp.classList.add('in');
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) { setTimeout(() => cmp.classList.add('in'), 900); io.disconnect(); }
+  }), { threshold: .6 });
+  io.observe(cmp);
+  heroLife();
+}
+
+/* the specimen sheet keeps re-inking: every few seconds the variant letters re-roll,
+   and the sheets lean slightly toward the pointer */
+function heroLife() {
+  const vr = $('.var-row');
+  vr.innerHTML = '<span><i>a</i></span>'.repeat(4);
+  const roll = () => `translateY(${(Math.random() * 6 - 3).toFixed(1)}px) rotate(${(Math.random() * 14 - 7).toFixed(1)}deg) scale(${(.9 + Math.random() * .2).toFixed(3)}) skewX(${(Math.random() * 10 - 5).toFixed(1)}deg)`;
+  const glyphs = $$('i', vr);
+  const reroll = () => {
+    glyphs.forEach((g, k) => setTimeout(() => g.style.setProperty('--t', roll()), k * 120));
+    $$('#cmpRot span').forEach(sp => sp.style.setProperty('--t', `translateY(${(Math.random() * 5 - 2.5).toFixed(1)}px) rotate(${(Math.random() * 8 - 4).toFixed(1)}deg) scale(${(.94 + Math.random() * .12).toFixed(3)})`));
+  };
+  reroll();
+  if (reduce) return;
+  let visible = true;
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; }).observe($('.hero'));
+  setInterval(() => { if (visible && !document.hidden) reroll(); }, 3200);
+  const art = $('#heroArt');
+  $('.hero').addEventListener('pointermove', e => {
+    const r = art.getBoundingClientRect();
+    const x = (e.clientX - (r.left + r.width / 2)) / innerWidth, y = (e.clientY - (r.top + r.height / 2)) / innerHeight;
+    art.style.setProperty('--ry', (x * 10).toFixed(2) + 'deg'); art.style.setProperty('--rx', (-y * 8).toFixed(2) + 'deg');
+  });
+  $('.hero').addEventListener('pointerleave', () => { art.style.setProperty('--ry', '0deg'); art.style.setProperty('--rx', '0deg'); });
+}
+
+/* small ink burst where a primary button is pressed */
+function spark(e) {
+  if (reduce || !e.clientX) return;
+  const s = document.createElement('span'); s.className = 'spark';
+  s.style.left = e.clientX + 'px'; s.style.top = e.clientY + 'px';
+  s.innerHTML = Array.from({ length: 8 }, (_, k) => `<i style="--a:${k * 45 + 22}deg"></i>`).join('');
+  document.body.append(s); setTimeout(() => s.remove(), 650);
 }
 
 /* ------------------------------------------------------------ state */
@@ -151,8 +248,10 @@ const glyphUrl = (sid, extra = '') => `/api/jobs/${job}/glyph/${sid}.png?cell=1&
 function renderBoard() {
   const b = $('#board');
   if (!b.children.length) {
-    b.innerHTML = S.chars.map(c => `<button class="cellb miss" data-c="${esc(c)}" aria-label="字符 ${esc(c)}"><span class="big">${esc(c)}</span></button>`).join('');
+    b.innerHTML = S.chars.map((c, k) => `<button class="cellb miss" style="--i:${k}" data-c="${esc(c)}" aria-label="字符 ${esc(c)}"><span class="big">${esc(c)}</span></button>`).join('');
   }
+  const blank = !S.total;
+  b.classList.toggle('blank', blank); b.parentElement.classList.toggle('blank', blank);
   let i = 0;
   $$('.cellb', b).forEach(el => {
     const c = el.dataset.c, p = S.per_char[c];
@@ -207,6 +306,8 @@ function summarize(by) {
 }
 function renderNotes() {
   const bits = [];
+  const nScr = (S.scribbles || []).length;
+  if (nScr) bits.push(`有 <b>${nScr}</b> 处写错后涂改的笔迹已单独放到一边，不会当成正常字形。<button class="link" type="button" id="seeScr">查看</button>`);
   if (S.suspect) bits.push(`有 <b>${S.suspect}</b> 个从句子里切出的字形看起来像别的字，已自动忽略。`);
   const weak = (S.text_sources || []).filter(s => s.weak);
   if (weak.length) bits.push('有句子页写得太紧、字母连在一起，只用来测量单词间距。下次可以写松一点。');
@@ -225,11 +326,29 @@ async function openDrawer(c) {
   $('#dX').focus();
   await fillDrawer();
 }
+const srcName = g => g.source === 'template' ? '格子页' : g.source.startsWith('sent') ? '句子页' : '自由书写';
+async function openScribbles() {
+  dChar = '\u0000'; lastFocus = document.activeElement;
+  $('#dTitle').textContent = '涂改';
+  $('#dHint').textContent = '这些是写错后涂掉的笔迹，已从字体里拿掉。如果哪一个其实是正常的字，点它就能恢复。打开“加入涂改效果”后，字体会偶尔用它们制造一处笔误。';
+  $('#dGl').innerHTML = '';
+  $('#drawer').classList.add('on'); $('#dBg').classList.add('on'); $('#drawer').setAttribute('aria-hidden', 'false');
+  $('#dX').focus();
+  await fillDrawer();
+}
 async function fillDrawer() {
   if (dChar == null) return;
+  if (dChar === '\u0000') {
+    const list = S.scribbles || [];
+    $('#dGl').innerHTML = list.length ? list.map((g, i) => `<button style="--i:${i}" class="g scr" data-sid="${g.sid}" data-scr="1"><img alt="" src="${glyphUrl(g.sid)}"><small>${srcName(g)}${g.char ? ' · 写在 “' + esc(g.char) + '” 处' : ''}</small></button>`).join('')
+      : '<p class="empty">没有找到涂改。</p>';
+    return;
+  }
   const r = await api(`/jobs/${job}/glyphs/${dChar.codePointAt(0)}`);
   if (!r.glyphs.length) { $('#dGl').innerHTML = '<p class="empty">这个字符还没有样本。</p>'; return; }
-  $('#dGl').innerHTML = r.glyphs.map(g => `<button class="g${g.enabled ? '' : ' off'}${g.suspect ? ' sus' : ''}${g.clipped ? ' clip' : ''}" data-sid="${g.sid}" ${g.suspect ? 'disabled' : ''} aria-pressed="${g.enabled}"><img alt="" src="${glyphUrl(g.sid)}"><small>${g.source === 'template' ? '格子页' : g.source.startsWith('sent') ? '句子页' : '自由书写'}${g.clipped ? ' · 笔画超出格子' : ''}</small></button>`).join('');
+  $('#dGl').innerHTML = r.glyphs.map((g, i) => g.scribble
+    ? `<button style="--i:${i}" class="g scr" data-sid="${g.sid}" data-scr="1"><img alt="" src="${glyphUrl(g.sid)}"><small>${srcName(g)}</small></button>`
+    : `<button style="--i:${i}" class="g${g.enabled ? '' : ' off'}${g.suspect ? ' sus' : ''}${g.clipped ? ' clip' : ''}" data-sid="${g.sid}" ${g.suspect ? 'disabled' : ''} aria-pressed="${g.enabled}"><img alt="" src="${glyphUrl(g.sid)}"><small>${srcName(g)}${g.clipped ? ' · 笔画超出格子' : ''}</small></button>`).join('');
 }
 function closeDrawer() {
   $('#drawer').classList.remove('on'); $('#dBg').classList.remove('on'); $('#drawer').setAttribute('aria-hidden', 'true');
@@ -247,10 +366,18 @@ function renderRail() {
 }
 function spy() {
   const lis = Object.fromEntries($$('.rail li').map(l => [l.dataset.s, l]));
-  const io = new IntersectionObserver(es => es.forEach(e => {
-    if (e.isIntersecting) Object.entries(lis).forEach(([k, l]) => l.classList.toggle('on', k === e.target.id));
-  }), { rootMargin: '-35% 0px -55% 0px' });
-  $$('.step').forEach(s => io.observe(s));
+  const steps = $$('.step');
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) e.target.classList.add('seen'); }), { threshold: .25 });
+  steps.forEach(s => io.observe(s));
+  // the active dot is whichever step holds the middle of the screen
+  const mark = () => {
+    const mid = innerHeight / 2;
+    const cur = steps.find(s => { const r = s.getBoundingClientRect(); return r.top <= mid && r.bottom > mid; });
+    Object.entries(lis).forEach(([k, l]) => l.classList.toggle('on', !!cur && k === cur.id));
+  };
+  addEventListener('scroll', mark, { passive: true }); addEventListener('resize', mark); mark();
+  // the floating rail only appears once the hero has scrolled away
+  new IntersectionObserver(([e]) => document.body.classList.toggle('past-hero', !e.isIntersecting), { threshold: .35 }).observe($('.hero'));
 }
 
 /* ------------------------------------------------------------ step 3 */
@@ -265,6 +392,8 @@ const params = () => ({
   use_profile: $('#cProf').checked,
   rotate: $('#cRot').checked,
   kerning: $('#cKern').checked,
+  scribble: $('#cScr').checked,
+  scribble_rate: +$('#rScr').value / 1000,
 });
 function scheduleBuild(ms = 550) {
   clearTimeout(buildTimer);
@@ -273,7 +402,7 @@ function scheduleBuild(ms = 550) {
 }
 async function runBuild() {
   if (building) { again = true; return; }
-  building = true; $('#busy').classList.add('on'); note('#msg3', '');
+  building = true; $('#busy').classList.add('on'); $('#page').classList.add('working'); note('#msg3', '');
   try {
     S = await post(`/jobs/${job}/build`, params());
     await loadFace();
@@ -281,7 +410,7 @@ async function runBuild() {
   } catch (e) {
     note('#msg3', esc(e.message), true);
   } finally {
-    building = false; $('#busy').classList.remove('on');
+    building = false; $('#busy').classList.remove('on'); $('#page').classList.remove('working');
     if (again) { again = false; runBuild(); }
   }
 }
@@ -310,13 +439,17 @@ function renderBuilt() {
     a.profile ? `<li class="hi"><b>已按你的字距与大小排版</b></li>` : '',
     `<li>TTF ${kb(r.sizes.ttf)} · WOFF2 ${kb(r.sizes.woff2)}</li>`,
   ].join('');
+  const sc = r.scribble || {};
+  $('#scrNote').textContent = !$('#cScr').checked ? '' : sc.on
+    ? (sc.synthetic ? '没找到你的涂改笔迹，先用你的笔画粗细画了一个。' : `用了你的 ${sc.marks} 处涂改笔迹，大约每 ${Math.round(1 / Math.max(sc.expected_rate, 1e-3))} 个字母出现一次。`)
+    : sc.reason === 'needs_rotation' ? '需要打开“自动轮换变体”，变体数量至少 2。' : '';
   if (r.missing?.length) note('#msg3', `缺少 ${r.missing.map(esc).join(' ')}，这些字符会用系统字体显示。`);
   specimen();
 }
 let specChar = 'a';
 function specimen() {
   const r = S.built; if (!r) return;
-  $('#spec').hidden = false;
+  $('#spec').classList.remove('pending');
   const have = Object.keys(r.per_char).filter(c => /\S/.test(c));
   if (!have.includes(specChar)) specChar = have[0];
   const pick = ['a', 'e', 'g', 'k', 'R', 'S', 't', 'y', '&', '5'].filter(c => have.includes(c));
@@ -332,23 +465,31 @@ function specimen() {
 function render() {
   if (!S) return;
   renderBoard(); renderNotes(); renderProfile(); renderRail();
-  countTo($('#covBig').firstChild ? $('#covBig') : $('#covBig'), S.covered);
+  countTo($('#covBig'), S.covered);
+  $('#covFill').style.setProperty('--p', S.wanted ? Math.min(1, S.covered / S.wanted) : 0);
   $('#covTxt').innerHTML = S.total ? `个字符已收齐（共需 ${S.wanted} 个），一共 <span class="hl">${S.enabled}</span> 个可用字形` : '还没有上传样本';
 }
 
 /* ------------------------------------------------------------ wiring */
 function wire() {
   const drop = $('#drop');
+  drop.addEventListener('pointermove', e => {
+    const r = drop.getBoundingClientRect();
+    drop.style.setProperty('--mx', e.clientX - r.left + 'px'); drop.style.setProperty('--my', e.clientY - r.top + 'px');
+  });
+  document.addEventListener('click', e => { if (e.target.closest('.btn.hi, .btn.ink, #dlWoff')) spark(e); });
   ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('on'); }));
   ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('on'); }));
   drop.addEventListener('drop', e => uploadTemplate([...e.dataTransfer.files]));
   $('#file').addEventListener('change', e => { uploadTemplate([...e.target.files]); e.target.value = ''; });
   $('#fileFree').addEventListener('change', e => { uploadFree(e.target.files[0]); e.target.value = ''; });
 
-  $('#board').addEventListener('click', e => { const b = e.target.closest('.cellb'); if (b) openDrawer(b.dataset.c); });
+  $('#notes2').addEventListener('click', e => { if (e.target.closest('#seeScr')) openScribbles(); });
+  $('#board').addEventListener('click', e => { const b = e.target.closest('.cellb'); if (b && S?.total) openDrawer(b.dataset.c); });
   $('#dGl').addEventListener('click', async e => {
     const g = e.target.closest('.g'); if (!g || g.disabled) return;
-    S = await post(`/jobs/${job}/toggle`, { sid: g.dataset.sid, enabled: g.classList.contains('off') });
+    if (g.dataset.scr) S = await post(`/jobs/${job}/scribble`, { sid: g.dataset.sid, scribble: false });
+    else S = await post(`/jobs/${job}/toggle`, { sid: g.dataset.sid, enabled: g.classList.contains('off') });
     await fillDrawer(); render(); scheduleBuild(900);
   });
   $('#dX').addEventListener('click', closeDrawer); $('#dBg').addEventListener('click', closeDrawer);
@@ -362,6 +503,8 @@ function wire() {
   $('#rVary').addEventListener('input', () => { $('#cAuto').checked = false; syncVary(); scheduleBuild(); });
   $('#cAuto').addEventListener('change', () => { syncVary(); scheduleBuild(); });
   function syncVary() { $('#oVary').textContent = $('#cAuto').checked ? '自动' : ($('#rVary').value / 100).toFixed(2); }
+  $('#cScr').addEventListener('change', () => { $('#scrRng').hidden = !$('#cScr').checked; scheduleBuild(200); });
+  bind('#rScr', '#oScr', v => (v / 10).toFixed(1) + '%');
   ['#cProf', '#cRot', '#cKern'].forEach(i => $(i).addEventListener('change', () => scheduleBuild(200)));
   $('#family').addEventListener('input', () => scheduleBuild(900));
 

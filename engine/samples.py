@@ -27,6 +27,9 @@ class GlyphSample:
     xh_hint: float = 0.0         # label-free x-height of the source page, when known (px)
     weak: bool = False           # comes from a page where most glyphs failed verification
     row: int = -1                # template grid row on its page (-1: unknown / not a template cell)
+    scribble: bool = False       # crossed-out / overwritten mistake: kept apart, never a normal variant
+    user_set: bool = False       # the user decided scribble / not scribble; automatic checks keep out
+    cell: str = ""               # grid cell this came from, when one cell was split into several parts
 
     @property
     def ink_bottom(self) -> float:
@@ -115,7 +118,7 @@ def fit_template_baselines(samples: list[GlyphSample]) -> int:
         head = s.sid.split("_", 1)[0]
         return head[1:] if head.startswith("t") else "?"
 
-    cells = [s for s in samples if s.source == "template" and not s.synthetic]
+    cells = [s for s in samples if s.source == "template" and not s.synthetic and not s.scribble]
     _infer_rows(cells)
     by_page: dict[str, list[float]] = {}
     by_row: dict[tuple, list[float]] = {}
@@ -126,7 +129,9 @@ def fit_template_baselines(samples: list[GlyphSample]) -> int:
             if s.row >= 0:
                 by_row.setdefault((page(s), s.row), []).append(off)
     n = 0
-    for s in cells:
+    for s in samples:                     # set-aside crossed-out marks move with their row
+        if s.source != "template" or s.synthetic:
+            continue
         v = by_row.get((page(s), s.row)) if s.row >= 0 else None
         if not v or len(v) < 3:
             v = by_page.get(page(s))
@@ -149,7 +154,7 @@ def fit_descender_baselines(samples: list[GlyphSample]) -> None:
     x-height tall, so put the baseline one x-height below the top of the ink (never above
     the row estimate's ink bottom, never deeper than 0.25 x-height below it)."""
     for s in samples:
-        if s.source != "template" or s.synthetic or s.char not in XH_TOP_DESCENDERS or s.xh_px <= 0:
+        if s.source != "template" or s.synthetic or s.scribble or s.char not in XH_TOP_DESCENDERS or s.xh_px <= 0:
             continue
         est = s.ink_top + s.xh_px
         if s.ink_bottom - est >= 0.15 * s.xh_px:      # shape gives a real descender
@@ -171,7 +176,7 @@ def compute_xheights(samples: list[GlyphSample]) -> dict[str, float]:
     hints = {s.source: s.xh_hint for s in samples if s.xh_hint > 0}
     groups: dict[str, list[float]] = {}
     for s in samples:
-        if s.char in XH_CHARS and not s.clipped:
+        if s.char in XH_CHARS and not s.clipped and not s.scribble:
             groups.setdefault(s.source, []).append(s.baseline - s.ink_top)
     allh = [h for v in groups.values() for h in v]
     res: dict[str, float] = {}
@@ -187,7 +192,7 @@ def compute_xheights(samples: list[GlyphSample]) -> dict[str, float]:
         else:
             # fall back: any lowercase glyph height * 0.62
             lows = [x.baseline - x.ink_top for x in samples
-                    if x.source == s.source and x.char.islower() and x.char not in "bdfhklt"]
+                    if x.source == s.source and x.char.islower() and x.char not in "bdfhklt" and not x.scribble]
             res[s.source] = float(np.median(lows)) if lows else (float(np.median(allh)) if allh else 40.0)
     for s in samples:
         s.xh_px = res[s.source]
@@ -261,7 +266,8 @@ def pick_diverse(cands: list[GlyphSample], k: int) -> list[GlyphSample]:
 def _calibrate_text_scale(samples: list[GlyphSample]) -> None:
     """Put the x-height of every running-text source on the same scale as the grid cells,
     using the characters both have (so that mixing glyphs from both gives equal sizes)."""
-    cells = [x for x in samples if x.source == "template" and not x.clipped and not x.synthetic and x.xh_px > 0]
+    cells = [x for x in samples if x.source == "template" and not x.clipped and not x.synthetic
+             and not x.scribble and x.xh_px > 0]
     if len(cells) < 40:
         return
     h_cell: dict[str, float] = {}
@@ -274,7 +280,8 @@ def _calibrate_text_scale(samples: list[GlyphSample]) -> None:
         est = []
         for ch, hc in h_cell.items():
             v = [x.baseline - x.ink_top for x in samples
-                 if x.source == src and x.char == ch and not x.suspect and not x.clipped and not x.synthetic]
+                 if x.source == src and x.char == ch and not x.suspect and not x.clipped and not x.synthetic
+                 and not x.scribble]
             if len(v) >= 2 and hc > 0:
                 est.append(float(np.median(v)) / hc)
         if len(est) >= 4:
@@ -290,15 +297,19 @@ def verify_samples(samples: list[GlyphSample]) -> int:
     matched to (touching letters make the alignment slip). Uses the writer's own single-letter
     cells as ground truth where there are any; otherwise checks consistency within the char.
     Returns the number of samples flagged."""
+    from .scribble import isolate_suspects, resolve, split_cells
+    samples[:] = split_cells(samples)
     prepare_samples(samples)
     compute_xheights(samples)
+    resolve(samples)
     n = _verify_once(samples)
     _calibrate_text_scale(samples)
     n = _verify_once(samples)
+    n -= isolate_suspects(samples)
     for x in samples:
         x.weak = False
     for src in {x.source for x in samples if x.source != "template" and not x.synthetic}:
-        grp = [x for x in samples if x.source == src and not x.synthetic]
+        grp = [x for x in samples if x.source == src and not x.synthetic and not x.scribble]
         if len(grp) >= 20 and sum(x.suspect for x in grp) > 0.35 * len(grp):
             for x in grp:
                 x.weak = True          # letters touch too much on this page: spacing only
@@ -308,8 +319,8 @@ def verify_samples(samples: list[GlyphSample]) -> int:
 def _verify_once(samples: list[GlyphSample]) -> int:
     for x in samples:
         x.suspect = False
-    cells = [x for x in samples if x.source == "template" and not x.clipped and not x.synthetic]
-    text = [x for x in samples if x.source != "template" and not x.synthetic]
+    cells = [x for x in samples if x.source == "template" and not x.clipped and not x.synthetic and not x.scribble]
+    text = [x for x in samples if x.source != "template" and not x.synthetic and not x.scribble]
     if not text:
         return 0
 

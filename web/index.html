@@ -3,30 +3,39 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HandFont · 把你的手写变成字体</title>
+<title>笔迹 Inkself · 把你的手写变成字体</title>
+<link rel="icon" href="/logo-mark.svg" type="image/svg+xml">
 <meta name="description" content="拍几页手写，几十秒得到可安装的个人字体。同一个字母有多种写法，自动轮换。">
 <link rel="preload" href="/fonts/demo-hand.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app.css?v=16">
+<script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
 
-<header class="hero">
+<header class="hero snap" id="top">
   <div class="wrap">
-    <div class="mark"><b>HandFont</b><span>把你的手写变成字体</span></div>
+    <a class="mark" href="/" aria-label="笔迹 Inkself 首页"><img src="/logo-mark.svg" alt="" width="40" height="40"><b>笔迹</b><i>Inkself</i></a>
+    <div class="hero-grid">
     <div class="hero-stage">
       <h1 class="hero-line" id="heroLine" aria-label="Write it once. Type it forever.">
         <span class="ink" id="heroInk" aria-hidden="true">Write it once.<br>Type it forever.</span>
-        <svg class="nib" id="nib" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 42 L10 28 L34 4 L44 14 L20 38 Z" fill="currentColor"/><path d="M6 42 L14 36" stroke="var(--paper)" stroke-width="2"/></svg>
+        <svg class="nib" id="nib" viewBox="0 0 48 48" aria-hidden="true"><g transform="translate(6 42) rotate(40) translate(-32 -47)"><path d="M32 9c7 6 11 13 10 20L32 47 22 29c-1-7 3-14 10-20z" fill="currentColor"/><path d="M24.5 19.5q7.5 3.6 15 0" fill="none" stroke="var(--paper)" stroke-width="1.6" stroke-linecap="round"/><circle cx="32" cy="29" r="3.1" fill="var(--paper)"/><path d="M32 31.5V46" stroke="var(--paper)" stroke-width="2" stroke-linecap="round"/></g></svg>
       </h1>
-      <p class="hero-sub">抄几行字，拍张照。我们量出你的字形、字距和大小比例，生成一套可以安装的字体——同一个字母有好几种写法，打出来的文字不会千篇一律。</p>
-      <div class="hero-cta">
+      <p class="hero-sub rv" style="--d:0">抄几行字，拍张照。我们量出你的字形、字距和大小比例，生成一套可以安装的字体——同一个字母有好几种写法，打出来的文字不会千篇一律。</p>
+      <div class="hero-cta rv" style="--d:1">
         <a class="btn hi" href="#s1" id="start">开始制作</a>
-        <span style="color:var(--ink-2);font-size:14px">不需要注册 · 照片和字体 6 小时后自动删除</span>
+        <span class="hero-note">不需要注册 · 照片和字体 6 小时后自动删除</span>
       </div>
     </div>
-    <div class="compare" aria-label="对比示意">
-      <div class="row"><div class="lab"><b>普通字体</b>每个字母只有一种样子</div><div class="txt" id="cmpFixed">little letters, all alike</div></div>
-      <div class="row"><div class="lab"><b>轮换变体</b>同一字母每次写法不同（示意）</div><div class="txt" id="cmpRot">little letters, all alike</div></div>
+    <div class="hero-art rv" style="--d:2" id="heroArt" aria-label="效果示意">
+      <img class="sheet back" id="artTpl" alt="" src="/api/template/page.png?page=0&variants=2&width=600">
+      <div class="sheet front compare">
+        <div class="row"><div class="lab"><b>普通字体</b></div><div class="txt" id="cmpFixed">little letters, all alike</div></div>
+        <div class="row"><div class="lab"><b>笔迹</b></div><div class="txt" id="cmpRot">little letters, all alike</div></div>
+        <div class="var-row" aria-hidden="true"><span>a</span><span>a</span><span>a</span><span>a</span></div>
+        <p class="var-cap">同一个 a 的四种写法，打字时自动轮换（示意）</p>
+      </div>
+    </div>
     </div>
   </div>
 </header>
@@ -35,23 +44,19 @@
   <nav class="rail" aria-label="步骤">
     <ol>
       <span class="fill" id="railFill"></span>
-      <li data-s="s1"><span class="dot">1</span><a href="#s1">写下来<small>下载模板，手写后拍照</small></a></li>
-      <li data-s="s2"><span class="dot">2</span><a href="#s2">看识别结果<small>检查哪些字已经收齐</small></a></li>
-      <li data-s="s3"><span class="dot">3</span><a href="#s3">拿到字体<small>预览、微调、下载</small></a></li>
+      <li data-s="s1"><span class="dot">1</span><a href="#s1"><span>写下来<small>下载模板，手写后拍照</small></span></a></li>
+      <li data-s="s2"><span class="dot">2</span><a href="#s2"><span>看识别结果<small>检查哪些字已经收齐</small></span></a></li>
+      <li data-s="s3"><span class="dot">3</span><a href="#s3"><span>拿到字体<small>预览、微调、下载</small></span></a></li>
     </ol>
   </nav>
 
   <main>
     <!-- 1 -->
-    <section class="step" id="s1">
+    <section class="step snap" id="s1">
+      <div class="panel">
+      <div class="s1-grid"><div class="s1-copy">
       <h2>先写，再拍</h2>
       <p class="lede">模板里有两种页：格子页收集每个字母的单独写法，句子页让你抄连贯的句子。我们靠句子量出字母之间的间距、单词间距和字母的相对大小。</p>
-
-      <div class="papers">
-        <figure class="paper"><img id="pgGrid" alt="格子页预览" width="300" height="424"><figcaption><b>格子页</b>每格写一个字，写在虚线基线上</figcaption></figure>
-        <figure class="paper"><img id="pgSent" alt="句子页预览" width="300" height="424"><figcaption><b>句子页</b>照着灰色提示，在下面的线上抄一遍</figcaption></figure>
-      </div>
-
       <div class="tplbar">
         <div class="field"><span class="lbl">格子页每个字写几遍</span>
           <div class="seg" id="segVar" role="group" aria-label="遍数"><span class="pill"></span>
@@ -78,15 +83,27 @@
         <textarea class="tr" id="transcript" spellcheck="false" aria-label="你写的内容"></textarea>
         <div class="hero-cta" style="margin-top:12px"><label class="btn small" for="fileFree">选择照片</label><input class="sr" id="fileFree" type="file" accept="image/*,.heic"><span id="freeName" style="font-size:14px;color:var(--ink-2)"></span></div>
       </details>
+      </div>
+
+      <div class="papers">
+        <figure class="paper"><img id="pgGrid" alt="格子页预览" width="300" height="424"><figcaption><b>格子页</b>每格写一个字，写在虚线基线上</figcaption></figure>
+        <figure class="paper"><img id="pgSent" alt="句子页预览" width="300" height="424"><figcaption><b>句子页</b>照着灰色提示，在下面的线上抄一遍</figcaption></figure>
+      </div>
+
+      </div>
+      </div>
     </section>
 
     <!-- 2 -->
-    <section class="step" id="s2" data-locked="true">
+    <section class="step snap" id="s2" data-locked="true">
+      <div class="panel">
+      <div class="s2-grid"><div class="s2-main">
       <h2>我们读到了什么</h2>
       <p class="lede">下面每一格都是从你的纸上切出来的字，不是替换成印刷体。红圈是还没收齐的字，点任意一格可以挑选或停用某个写法。</p>
-      <div class="stat"><div class="big" id="covBig">0<i>/83</i></div><span id="covTxt">还没有上传样本</span></div>
-      <div class="board" id="board" role="list"></div>
+      <div class="stat"><div class="big" id="covBig">0<i>/83</i></div><span id="covTxt">还没有上传样本</span><div class="covbar" aria-hidden="true"><i id="covFill"></i></div></div>
+      <div class="board-wrap"><div class="board" id="board" role="list"></div><div class="board-empty" id="boardEmpty"><b>你写的字会落在这里</b><span>上传第 1 步的照片后，每一格都会换成从你纸上切下来的字。</span><a class="btn small" href="#s1">去上传</a></div></div>
       <div id="notes2"></div>
+      </div>
 
       <div class="two">
         <div class="card" id="profCard">
@@ -99,10 +116,13 @@
           <p>字母间距决定每个字母左右留多少空白，单词间距决定空格宽度，大小比例让大写字母和有升部的字母保持你自己的高度。生成字体时会自动用上。</p>
         </div>
       </div>
+      </div>
+      </div>
     </section>
 
     <!-- 3 -->
-    <section class="step" id="s3" data-locked="true">
+    <section class="step snap" id="s3" data-locked="true">
+      <div class="panel">
       <h2>试写，然后带走</h2>
       <p class="lede">字体会在你停下调整后自动重新生成。在右边的纸上直接打字，看看它像不像你。</p>
       <div class="bench">
@@ -116,6 +136,8 @@
           <label class="chk"><input type="checkbox" id="cProf" checked><span>按我的写字习惯排版<small>使用第 2 步测得的间距和大小比例</small></span></label>
           <label class="chk"><input type="checkbox" id="cRot" checked><span>自动轮换变体<small>关闭后每个字母固定一种写法</small></span></label>
           <label class="chk"><input type="checkbox" id="cKern" checked><span>字对微调（kern）</span></label>
+          <label class="chk"><input type="checkbox" id="cScr"><span>加入涂改效果<small>偶尔在某个字母前留一处划掉的笔误，用的是你自己的涂改笔迹，位置随机，不固定在某个字母上</small></span></label>
+          <div class="rng" id="scrRng" hidden><div class="top"><span>涂改频率</span><output id="oScr">1.5%</output></div><input type="range" id="rScr" min="5" max="50" step="5" value="15" aria-label="涂改频率"><small class="rng-note" id="scrNote"></small></div>
         </div>
 
         <div class="desk">
@@ -134,29 +156,32 @@
           </div>
           <ul class="facts" id="facts"></ul>
 
-          <div class="spec" id="spec" hidden>
+        </div>
+        <aside class="side">
+          <div class="spec pending" id="spec">
             <h3>同一个字母的多种写法</h3>
-            <p>选一个字符，看它的每个变体。这些变体通过 OpenType 的 calt 自动轮换，也可以用样式集 ss01、ss02… 手动指定。</p>
-            <div class="in" id="chips"></div>
-            <div class="vars" id="vars"></div>
+            <p>选一个字符，看它的每个变体。打字时会通过 OpenType 的 calt 自动轮换，也可以用样式集 ss01、ss02… 手动指定。</p>
+            <div class="in" id="chips"><span class="chip ghost">a</span><span class="chip ghost">e</span><span class="chip ghost">g</span><span class="chip ghost">R</span></div>
+            <div class="vars" id="vars"><figure class="vcell ghost"><div>a</div></figure><figure class="vcell ghost"><div>a</div></figure><figure class="vcell ghost"><div>a</div></figure><figure class="vcell ghost"><div>a</div></figure></div>
+            <p class="spec-wait">字体生成后，这里会换成你自己的写法。</p>
           </div>
 
-          <details class="install">
-            <summary>怎么安装和使用</summary>
-            <ul>
-              <li>Windows / macOS：双击 TTF 文件，点“安装”。重启 Word、Pages 等应用后在字体列表里选择。</li>
-              <li>网页：把 WOFF2 放到网站里，用 <code>@font-face</code> 引用，文字自然会轮换变体。</li>
-              <li>没有收集到的字符会自动用系统字体代替，补写后重新上传即可。</li>
-              <li>请只上传你自己的笔迹。</li>
-            </ul>
-          </details>
-        </div>
+          <div class="install">
+            <h3>装上就能用</h3>
+            <ol>
+              <li><b>电脑</b>双击 TTF，点“安装”，在 Word、Pages 的字体列表里选它。</li>
+              <li><b>网页</b>用 <code>@font-face</code> 引用 WOFF2，变体会自动轮换。</li>
+              <li><b>缺字</b>没收集到的字符用系统字体代替，补写后重新上传即可。</li>
+            </ol>
+          </div>
+        </aside>
+      </div>
       </div>
     </section>
   </main>
 </div>
 
-<footer><div class="wrap"><span>HandFont：字形来自你的真实笔迹，变体由真实样本和轻微的笔画扰动生成。</span><span>界面字体 Schibsted Grotesk、示例手写体 Patrick Hand，均为 SIL OFL 授权。</span></div></footer>
+<footer class="snap-end"><div class="wrap"><span>笔迹 Inkself：字形来自你的真实笔迹，变体由真实样本和轻微的笔画扰动生成。</span><span>界面字体 Schibsted Grotesk、示例手写体 Patrick Hand，均为 SIL OFL 授权。</span></div></footer>
 
 <div class="drawer-bg" id="dBg"></div>
 <aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="dTitle">
@@ -166,6 +191,6 @@
   <div class="gl" id="dGl"></div>
 </aside>
 
-<script src="/app.js"></script>
+<script src="/app.js?v=9"></script>
 </body>
 </html>
