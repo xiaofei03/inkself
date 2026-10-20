@@ -57,7 +57,7 @@ def sentence_residue(photo_bgr):
     """Ink pixels left inside the writing bands of a blank sentence page."""
     warped, page, meta = T.flatten_page(photo_bgr)
     version, v = T.decode_meta(meta)
-    s = page - T.grid_pages(v)
+    s = page - T.grid_pages(v, version)
     region = (slice(T.SENT_Y0, T.SENT_Y0 + T.SENT_LINES * T.SENT_PITCH), slice(T.SENT_X0, T.SENT_X1))
     alpha = T.ink_alpha(warped, ref=T.reference(page, v, version), region=region)
     if version >= 2:
@@ -72,16 +72,16 @@ def sentence_residue(photo_bgr):
 def run(version, cond):
     gamma, long_side, blur = CONDITIONS[cond]
     rng = np.random.default_rng(11)
-    _, gp = T.layout(V)
+    _, gp = T.layout(V, version)
     use_style(version, gamma)
     blanks, filled, truth, sents = [], [], {}, []
     for p in range(gp):
-        blanks.append(shoot(M.filled_template(p, V, PEN, seed=p, empty_frac=1.0), rng, long_side, blur))
-        im, ink = M.filled_template(p, V, PEN, seed=p, return_ink=True)
+        blanks.append(shoot(M.filled_template(p, V, PEN, seed=p, empty_frac=1.0, version=version), rng, long_side, blur))
+        im, ink = M.filled_template(p, V, PEN, seed=p, return_ink=True, version=version)
         filled.append(shoot(im, rng, long_side, blur))
         truth[p] = ink
     blank_sent = shoot(cv2.cvtColor(np.asarray(T.render_page(gp, V)), cv2.COLOR_RGB2BGR), rng, long_side, blur)
-    sents.append(shoot(M.filled_sentence_page(0, V, PEN, seed=50), rng, long_side, blur))
+    sents.append(shoot(M.filled_sentence_page(0, V, PEN, seed=50, version=version), rng, long_side, blur))
     crop_top = T.STYLES[version].label_h + (2 if version >= 2 else 0)
     restore()
 
@@ -89,10 +89,10 @@ def run(version, cond):
     residue = sentence_residue(blank_sent)
     s_fill, rep = T.parse_template_pages(filled + sents)
 
-    cells = {(c.page, c.vidx, c.char): c for c in T.layout(V)[0]}
+    cells = {(c.page, c.vidx, c.char): c for c in T.layout(V, version)[0]}
     bad, n = 0, 0
     for sm in s_fill:
-        if sm.source != "template":
+        if sm.source != "template" or sm.scribble:
             continue
         p, vi, o = sm.key[1:].split("_")
         c = cells[(int(p), int(vi), chr(int(o)))]
@@ -106,7 +106,8 @@ def run(version, cond):
         bad += abs(h_got - h_true) > 8
     sp = rep["sentence_pages"][0] if rep["sentence_pages"] else {}
     grid = sum(1 for x in s_fill if x.source == "template")
-    return dict(blank_glyphs=len(s_blank), blank_sentence_px=residue, glyphs=grid, checked=n, taller=bad,
+    practice = sum(1 for x in s_fill if x.scribble)
+    return dict(blank_glyphs=len(s_blank), practice=practice, blank_sentence_px=residue, glyphs=grid, checked=n, taller=bad,
                 sent_matched=sp.get("matched"), errors=rep["errors"])
 
 

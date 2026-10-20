@@ -100,17 +100,36 @@ class Cell:
     page: int
     x0: int
     y0: int
+    mistake: str = ""       # practice cell: this word is written and then crossed out
+    how: str = ""           # "scribble" (scribbled over) or "strike" (struck through)
 
 
-def layout(variants: int) -> tuple[list[Cell], int]:
+# Optional practice row (v2): short words, crossed out on purpose. Writers who never make
+# a mistake on the sheet still get their own crossed-out attempts for the font effect.
+# Kept to one or two letters: the font places a mark in front of a single letter.
+MISTAKES = [("a", "scribble"), ("to", "strike"), ("e", "scribble"), ("in", "strike"),
+            ("s", "scribble"), ("of", "strike"), ("n", "scribble"), ("it", "strike"),
+            ("r", "scribble"), ("on", "strike")]
+
+
+def layout(variants: int, version: int = CURRENT) -> tuple[list[Cell], int]:
     cells: list[Cell] = []
     k = 0
+
+    def place(**kw):
+        nonlocal k
+        page, idx = divmod(k, CELLS_PER_PAGE)
+        row, col = divmod(idx, COLS)
+        cells.append(Cell(page=page, x0=GRID_X0 + col * CELL_W, y0=GRID_Y0 + row * CELL_H, **kw))
+        k += 1
+
     for ch in CHARS:
         for v in range(variants):
-            page, idx = divmod(k, CELLS_PER_PAGE)
-            row, col = divmod(idx, COLS)
-            cells.append(Cell(ch, v, page, GRID_X0 + col * CELL_W, GRID_Y0 + row * CELL_H))
-            k += 1
+            place(char=ch, vidx=v)
+    if version >= 2:
+        k = -(-k // COLS) * COLS                     # practice row starts on a fresh row
+        for i, (word, how) in enumerate(MISTAKES):
+            place(char="", vidx=i, mistake=word, how=how)
     pages = (k + CELLS_PER_PAGE - 1) // CELLS_PER_PAGE
     return cells, pages
 
@@ -120,8 +139,14 @@ def _marker(img: np.ndarray, marker_id: int, x0: int, y0: int):
     img[y0:y0 + MARK, x0:x0 + MARK] = m
 
 
-def grid_pages(variants: int) -> int:
-    return layout(variants)[1]
+def grid_pages(variants: int, version: int = CURRENT) -> int:
+    return layout(variants, version)[1]
+
+
+def sentence_lines(s: int, version: int = CURRENT) -> list[str]:
+    from .charset import SENTENCE_PAGES, SENTENCE_PAGES_V1
+    pages = SENTENCE_PAGES_V1 if version == 1 else SENTENCE_PAGES
+    return pages[s][:SENT_LINES] if s < len(pages) else []
 
 
 def _sentence_prompt(d, k: int, text: str, version: int):
@@ -134,8 +159,7 @@ def _sentence_prompt(d, k: int, text: str, version: int):
 
 def render_sentence_page(s: int, variants: int, title: str = "Handwriting font template",
                          version: int = CURRENT) -> Image.Image:
-    from .charset import SENTENCE_PAGES
-    gp = grid_pages(variants)
+    gp = grid_pages(variants, version)
     page = gp + s
     gray = np.full((H, W), 255, np.uint8)
     for c, (x0, y0) in CORNER_RECTS.items():
@@ -151,7 +175,7 @@ def render_sentence_page(s: int, variants: int, title: str = "Handwriting font t
     d.text((1300, 96), "Photo: flat, bright light, all 4 corner", fill=(90, 90, 90), font=f_small)
     d.text((1300, 132), "markers visible. No shadows.", fill=(90, 90, 90), font=f_small)
     guide, guide2 = (205, 215, 235), (224, 230, 243)
-    lines = SENTENCE_PAGES[s] if s < len(SENTENCE_PAGES) else []
+    lines = sentence_lines(s, version)
     for k in range(SENT_LINES):
         top = SENT_Y0 + k * SENT_PITCH
         if k < len(lines):
@@ -170,9 +194,19 @@ def _cell_label(d, c: Cell, st: Style):
         d.text((x0 + 8, y0 + 3), f"{c.char}  {c.vidx + 1}", fill=(196, 196, 196), font=_font(26))
         return
     # tinted strip with a rule under it, so it reads as "label, not for writing"
-    d.rectangle([x0 + 2, y0 + 2, x0 + CELL_W - 2, y0 + st.label_h], fill=(238, 238, 238))
+    tint = (246, 232, 226) if c.mistake else (238, 238, 238)
+    d.rectangle([x0 + 2, y0 + 2, x0 + CELL_W - 2, y0 + st.label_h], fill=tint)
     d.line([x0 + 2, y0 + st.label_h, x0 + CELL_W - 2, y0 + st.label_h], fill=(190, 190, 190), width=2)
     f_ch = _bold(38)
+    if c.mistake:
+        d.text((x0 + 12, y0 + 36), c.mistake, fill=(45, 45, 45), font=f_ch, anchor="ls")
+        nx = x0 + 12 + int(d.textlength(c.mistake, font=f_ch)) + 10
+        how = "scribble over" if c.how == "scribble" else "strike out"
+        size = 22
+        while size > 15 and d.textlength(how, font=_font(size)) > x0 + CELL_W - 10 - nx:
+            size -= 1
+        d.text((nx, y0 + 34), how, fill=(150, 60, 40), font=_font(size), anchor="ls")
+        return
     d.text((x0 + 12, y0 + 36), c.char, fill=(45, 45, 45), font=f_ch, anchor="ls")
     name = PUNCT_NAMES.get(c.char)
     if name:
@@ -186,7 +220,7 @@ def _cell_label(d, c: Cell, st: Style):
 
 def render_page(page: int, variants: int = 3, title: str = "Handwriting font template",
                 version: int = CURRENT) -> Image.Image:
-    cells, pages = layout(variants)
+    cells, pages = layout(variants, version)
     if page >= pages:
         return render_sentence_page(page - pages, variants, title, version)
     st = STYLES[version]
@@ -204,6 +238,9 @@ def render_page(page: int, variants: int = 3, title: str = "Handwriting font tem
     d.text((232, 160), first, fill=(90, 90, 90), font=f_small)
     d.text((232, 200), "Use a dark pen. Keep inside the box. Each repeat: write naturally, not identically.",
            fill=(90, 90, 90), font=f_small)
+    if any(c.mistake and c.page == page for c in cells):
+        d.text((232, 240), "Pink row (optional): write the word, then cross it out as labelled - "
+               "for a rare, real-looking correction in your font.", fill=(150, 60, 40), font=f_small)
     d.text((1300, 96), "Photo: flat, bright light, all 4 corner", fill=(90, 90, 90), font=f_small)
     d.text((1300, 132), "markers visible. No shadows.", fill=(90, 90, 90), font=f_small)
 
@@ -333,11 +370,9 @@ def prompt_mask(s: int, version: int) -> np.ndarray:
     """Where the printed sentence prompts of a sentence page are, grown by a few px."""
     key = ("prompt", s, version)
     if key not in _REF_CACHE:
-        from .charset import SENTENCE_PAGES
         im = Image.new("RGB", (W, H), (255, 255, 255))
         d = ImageDraw.Draw(im)
-        lines = SENTENCE_PAGES[s] if s < len(SENTENCE_PAGES) else []
-        for k, text in enumerate(lines[:SENT_LINES]):
+        for k, text in enumerate(sentence_lines(s, version)):
             _sentence_prompt(d, k, text, version)
         m = np.array(im.convert("L")) < 250
         _REF_CACHE[key] = cv2.dilate(m.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
@@ -389,11 +424,11 @@ def _clean_cell(alpha: np.ndarray):
 
 def parse_sentence_page(warped: np.ndarray, s: int, variants: int, version: int = CURRENT):
     """Handwriting of one sentence page -> (samples, records, info)."""
-    from .charset import SENTENCE_PAGES
     from .freeform import FreeformError, extract_lines, page_components
-    if s >= len(SENTENCE_PAGES):
+    lines = sentence_lines(s, version)
+    if not lines:
         return [], [], {}
-    pg = grid_pages(variants) + s
+    pg = grid_pages(variants, version) + s
     region = (slice(SENT_Y0, SENT_Y0 + SENT_LINES * SENT_PITCH), slice(SENT_X0, SENT_X1))
     alpha = ink_alpha(warped, ref=reference(pg, variants, version), region=region)
     if version >= 2:
@@ -410,7 +445,7 @@ def parse_sentence_page(warped: np.ndarray, s: int, variants: int, version: int 
         _, lab, blobs, med_h, mw = page_components(alpha)
     except FreeformError:
         return [], [], {}
-    sm, rec, info = extract_lines(alpha, lab, blobs, bands, SENTENCE_PAGES[s][:SENT_LINES], med_h, mw, f"sent:{s}")
+    sm, rec, info = extract_lines(alpha, lab, blobs, bands, lines, med_h, mw, f"sent:{s}")
     from .analysis import page_xheights
     xh = page_xheights(rec).get(f"sent:{s}")
     for x in sm:
@@ -422,7 +457,7 @@ def parse_template_pages(images: list[np.ndarray], variants: int | None = None):
     """Returns (samples, report). Each image is a BGR photo/scan of one sheet."""
     samples: list[GlyphSample] = []
     report = {"pages_found": [], "errors": [], "records": [], "sentence_pages": []}
-    cells_by_variants: dict[int, list[Cell]] = {}
+    layouts: dict[tuple, tuple[list[Cell], int]] = {}
     for idx, img in enumerate(images):
         try:
             warped, page, meta = flatten_page(img)
@@ -433,18 +468,19 @@ def parse_template_pages(images: list[np.ndarray], variants: int | None = None):
         v = v or variants or 3
         st = STYLES[version]
         crop_top = st.label_h + (2 if version >= 2 else 0)   # v2: skip the rule under the label
-        if v not in cells_by_variants:
-            cells_by_variants[v] = layout(v)[0]
+        if (v, version) not in layouts:
+            layouts[v, version] = layout(v, version)
+        cells, gp = layouts[v, version]
         report["pages_found"].append(page + 1)
-        if page >= layout(v)[1]:
-            sm, rec, info = parse_sentence_page(warped, page - layout(v)[1], v, version)
+        if page >= gp:
+            sm, rec, info = parse_sentence_page(warped, page - gp, v, version)
             samples.extend(sm)
             report["records"].extend(rec)
-            report["sentence_pages"].append({"page": page - layout(v)[1], **{k: x for k, x in info.items() if k != "records"}})
+            report["sentence_pages"].append({"page": page - gp, **{k: x for k, x in info.items() if k != "records"}})
             continue
         region = (slice(GRID_Y0, GRID_Y0 + ROWS * CELL_H), slice(GRID_X0, GRID_X0 + COLS * CELL_W))
         alpha_page = ink_alpha(warped, ref=reference(page, v, version), region=region)
-        for c in cells_by_variants[v]:
+        for c in cells:
             if c.page != page:
                 continue
             x0, y0 = c.x0 + 9, c.y0 + crop_top
@@ -460,8 +496,17 @@ def parse_template_pages(images: list[np.ndarray], variants: int | None = None):
             tx0, tx1 = max(0, left - pad), min(a.shape[1], right + pad)
             m = (a[ty0:ty1, tx0:tx1] * 255).astype(np.uint8)
             baseline = (st.base_y - crop_top) - ty0
+            row = (c.y0 - GRID_Y0) // CELL_H
+            if c.mistake:
+                # crossed out on purpose: a scribble sample for the optional font effect, never
+                # a glyph; user_set keeps the automatic mistake checks from overruling it
+                sid = f"t{page}_m{c.vidx}"
+                samples.append(GlyphSample(
+                    sid=sid, key=sid, char="", source="template", mask=m, baseline=float(baseline),
+                    clipped=bool(clipped), row=row, scribble=True, user_set=True))
+                continue
             samples.append(GlyphSample(
                 sid=f"t{page}_{c.vidx}_{ord(c.char)}", key=f"t{page}_{c.vidx}_{ord(c.char)}", char=c.char, source="template", mask=m,
-                baseline=float(baseline), clipped=bool(clipped), row=(c.y0 - GRID_Y0) // CELL_H,
+                baseline=float(baseline), clipped=bool(clipped), row=row,
             ))
     return samples, report

@@ -13,7 +13,7 @@ synth = sys.argv[1]
 imgs = [cv2.imread(p) for p in sorted(glob.glob(os.path.join(synth, "template_p*.jpg")))]
 samples, rep = parse_template_pages(imgs)
 assert not rep["errors"], rep
-assert {s.char for s in samples} == set(CHARS), "some characters were not found"
+assert {s.char for s in samples if not s.scribble} == set(CHARS), "some characters were not found"
 out = tempfile.mkdtemp()
 r = build_font(samples, BuildOptions(variants=4), out, "t")
 f = TTFont(r["files"]["ttf"])

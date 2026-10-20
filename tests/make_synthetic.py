@@ -73,17 +73,38 @@ def photo(img_rgb, rng, big=(3300, 4500), persp=0.035, rot=4.0, blur=1.1, noise=
     return cv2.imdecode(enc, cv2.IMREAD_COLOR)
 
 
-def filled_template(page, variants, font_path, seed=0, empty_frac=0.0, return_ink=False):
+def cross_out(a, how, rng):
+    """Scribble over / strike through the ink on a tile, the way people fix a mistake."""
+    ys, xs = np.where(a > 0.5)
+    if not len(xs):
+        return a
+    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+    pen = max(2, int(round(2 * a.sum() / max(1, (a > 0.5).sum()) + 2)))
+    out = (a * 255).astype(np.uint8)
+    if how == "strike":
+        ym = int((y0 + y1) / 2 + rng.normal(0, 3))
+        pts = np.array([(x0 - 8, ym + rng.integers(-3, 4)), (x1 + 8, ym + rng.integers(-3, 4))], np.int32)
+    else:
+        n = 9 + int(rng.integers(0, 4))
+        pts = np.array([(x0 - 4 + (x1 - x0 + 8) * k / (n - 1) + rng.normal(0, 3),
+                         y0 + (y1 - y0) * (0.1 + 0.8 * (k % 2)) + rng.normal(0, 3)) for k in range(n)], np.int32)
+    cv2.polylines(out, [pts], False, 255, pen, cv2.LINE_AA)
+    return out.astype(np.float32) / 255
+
+
+def filled_template(page, variants, font_path, seed=0, empty_frac=0.0, return_ink=False, version=None):
     rng = np.random.default_rng(seed)
     base = np.array(T.render_page(page, variants).convert("RGB"), np.uint8)   # RGB
     xh_t = 54
     font = font_for(font_path, xh_t)
-    cells, _ = T.layout(variants)
+    cells, _ = T.layout(variants, version or T.CURRENT)
     ink = np.zeros(base.shape[:2], np.float32)
     for c in cells:
         if c.page != page or rng.random() < empty_frac:
             continue
-        a, bx, by = draw_char(c.char, font, rng.normal(1.0, 0.045), rng.normal(0, 2.2), rng)
+        a, bx, by = draw_char(c.mistake or c.char, font, rng.normal(1.0, 0.045), rng.normal(0, 2.2), rng)
+        if c.mistake:
+            a = cross_out(a, c.how, rng)
         # place so that the baseline lands near the printed baseline (+- jitter), x jittered inside the cell
         dx = int(rng.integers(-6, 14)); dy = int(rng.normal(0, 4))
         px = c.x0 + 28 + dx - bx
@@ -100,15 +121,14 @@ def filled_template(page, variants, font_path, seed=0, empty_frac=0.0, return_in
     return (out, ink) if return_ink else out
 
 
-def filled_sentence_page(s, variants, font_path, seed=0, tracking=1.0, word_space=42, xh_target=54):
+def filled_sentence_page(s, variants, font_path, seed=0, tracking=1.0, word_space=42, xh_target=54, version=None):
     """A filled-in sentence page in canonical page coordinates (before the 'photo' step)."""
-    from engine.charset import SENTENCE_PAGES
     rng = np.random.default_rng(seed)
-    gp = T.grid_pages(variants)
+    gp = T.grid_pages(variants, version or T.CURRENT)
     base = np.array(T.render_page(gp + s, variants).convert("RGB"), np.uint8)
     font = font_for(font_path, xh_target)
     ink = np.zeros(base.shape[:2], np.float32)
-    for k, line in enumerate(SENTENCE_PAGES[s]):
+    for k, line in enumerate(T.sentence_lines(s, version or T.CURRENT)):
         top = T.SENT_Y0 + k * T.SENT_PITCH
         x = T.SENT_X0 + 12 + rng.integers(0, 14)
         slope = rng.uniform(-0.004, 0.004)
