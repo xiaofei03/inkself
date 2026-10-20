@@ -73,7 +73,7 @@ def photo(img_rgb, rng, big=(3300, 4500), persp=0.035, rot=4.0, blur=1.1, noise=
     return cv2.imdecode(enc, cv2.IMREAD_COLOR)
 
 
-def filled_template(page, variants, font_path, seed=0, empty_frac=0.0):
+def filled_template(page, variants, font_path, seed=0, empty_frac=0.0, return_ink=False):
     rng = np.random.default_rng(seed)
     base = np.array(T.render_page(page, variants).convert("RGB"), np.uint8)   # RGB
     xh_t = 54
@@ -96,7 +96,8 @@ def filled_template(page, variants, font_path, seed=0, empty_frac=0.0):
         ink[y0:y1, x0:x1] = np.maximum(ink[y0:y1, x0:x1], a[y0 - py:y1 - py, x0 - px:x1 - px])
     col = np.array([30, 35, 120], np.float32)    # RGB blue pen
     out = base.astype(np.float32) * (1 - ink[..., None]) + col * ink[..., None]
-    return cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+    out = cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+    return (out, ink) if return_ink else out
 
 
 def filled_sentence_page(s, variants, font_path, seed=0, tracking=1.0, word_space=42, xh_target=54):

@@ -17,16 +17,53 @@ W, H = 2480, 3508
 COLS, ROWS = 10, 12
 GRID_X0, GRID_Y0 = 215, 330
 CELL_W, CELL_H = 205, 247
-LABEL_H = 34            # top strip of each cell reserved for the printed label
-BASE_Y = 172            # baseline, measured from the cell top
-XH_Y = BASE_Y - 62
-CAP_Y = BASE_Y - 108
 MARK = 108              # marker side in px
 CORNER_RECTS = {        # corner index -> (x0, y0)
     0: (92, 92), 1: (2280, 92), 2: (2280, 3318), 3: (92, 3318),
 }
-META_RECT = (1186, 92)  # meta marker (id 40 + variants)
+META_RECT = (1186, 92)  # meta marker (id meta_base + variants)
 CELLS_PER_PAGE = COLS * ROWS
+
+
+@dataclass(frozen=True)
+class Style:
+    """Per-version cell layout and print style. The meta marker tells the parser
+    which version a photographed sheet is, so sheets printed earlier keep working."""
+    version: int
+    meta_base: int          # meta marker id = meta_base + variants
+    label_h: int            # top strip of each cell holding the printed label; never parsed
+    base_y: int             # baseline, measured from the cell top
+    xh: int                 # x-height guide above the baseline
+    cap: int                # cap-height guide above the baseline
+    ref_floor: float        # darkest value the reference page may divide out
+
+
+STYLES = {
+    # v1: small light-grey label in a 34px strip
+    1: Style(1, 40, 34, 172, 62, 108, 0.5),
+    # v2: large dark label in a 50px tinted strip; sentence prompts larger and darker,
+    #     removed again with the known prompt mask
+    2: Style(2, 44, 50, 180, 58, 102, 0.35),
+}
+CURRENT = 2
+LABEL_H = STYLES[CURRENT].label_h
+BASE_Y = STYLES[CURRENT].base_y
+XH_Y = BASE_Y - STYLES[CURRENT].xh
+CAP_Y = BASE_Y - STYLES[CURRENT].cap
+
+PUNCT_NAMES = {
+    ".": "period", ",": "comma", "!": "exclamation", "?": "question", "'": "apostrophe",
+    '"': "quote", "-": "hyphen", ":": "colon", ";": "semicolon", "(": "left paren",
+    ")": "right paren", "&": "and", "@": "at", "#": "hash", "$": "dollar", "%": "percent",
+    "+": "plus", "=": "equals", "/": "slash", "*": "star", "_": "underscore",
+}
+
+
+def decode_meta(marker_id: int) -> tuple[int, int]:
+    """Meta marker id -> (style version, variants per character)."""
+    if marker_id > STYLES[2].meta_base:
+        return 2, marker_id - STYLES[2].meta_base
+    return 1, marker_id - STYLES[1].meta_base
 
 # ---- sentence pages (connected writing on ruled lines) -----------------------
 SENT_LINES = 14
@@ -45,6 +82,15 @@ def _font(size: int):
         except OSError:
             continue
     return ImageFont.load_default(size)
+
+
+def _bold(size: int):
+    for name in ("DejaVuSans-Bold.ttf", "Arial Bold.ttf", "LiberationSans-Bold.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return _font(size)
 
 
 @dataclass
@@ -78,17 +124,26 @@ def grid_pages(variants: int) -> int:
     return layout(variants)[1]
 
 
-def render_sentence_page(s: int, variants: int, title: str = "Handwriting font template") -> Image.Image:
+def _sentence_prompt(d, k: int, text: str, version: int):
+    top = SENT_Y0 + k * SENT_PITCH
+    if version == 1:
+        d.text((SENT_X0, top + 4), text, fill=(150, 150, 150), font=_font(33))
+    else:
+        d.text((SENT_X0, top + 2), text, fill=(105, 105, 105), font=_font(42))
+
+
+def render_sentence_page(s: int, variants: int, title: str = "Handwriting font template",
+                         version: int = CURRENT) -> Image.Image:
     from .charset import SENTENCE_PAGES
     gp = grid_pages(variants)
     page = gp + s
     gray = np.full((H, W), 255, np.uint8)
     for c, (x0, y0) in CORNER_RECTS.items():
         _marker(gray, page * 4 + c, x0, y0)
-    _marker(gray, 40 + variants, *META_RECT)
+    _marker(gray, STYLES[version].meta_base + variants, *META_RECT)
     img = Image.fromarray(gray).convert("RGB")
     d = ImageDraw.Draw(img)
-    f_big, f_small, f_prompt = _font(46), _font(28), _font(33)
+    f_big, f_small = _font(46), _font(28)
     d.text((232, 92), f"Sentence page {s + 1}", fill=(60, 60, 60), font=f_big)
     d.text((232, 158), "Copy each grey sentence on the line below it,", fill=(90, 90, 90), font=f_small)
     d.text((232, 196), "in your everyday handwriting. Joined-up is fine.", fill=(90, 90, 90), font=f_small)
@@ -100,7 +155,7 @@ def render_sentence_page(s: int, variants: int, title: str = "Handwriting font t
     for k in range(SENT_LINES):
         top = SENT_Y0 + k * SENT_PITCH
         if k < len(lines):
-            d.text((SENT_X0, top + 4), lines[k], fill=(150, 150, 150), font=f_prompt)
+            _sentence_prompt(d, k, lines[k], version)
         by = top + SENT_BASE
         d.line([SENT_X0, by, SENT_X1, by], fill=guide, width=3)
         for xx in range(SENT_X0, SENT_X1, 20):
@@ -109,21 +164,44 @@ def render_sentence_page(s: int, variants: int, title: str = "Handwriting font t
     return img
 
 
-def render_page(page: int, variants: int = 3, title: str = "Handwriting font template") -> Image.Image:
+def _cell_label(d, c: Cell, st: Style):
+    x0, y0 = c.x0, c.y0
+    if st.version == 1:
+        d.text((x0 + 8, y0 + 3), f"{c.char}  {c.vidx + 1}", fill=(196, 196, 196), font=_font(26))
+        return
+    # tinted strip with a rule under it, so it reads as "label, not for writing"
+    d.rectangle([x0 + 2, y0 + 2, x0 + CELL_W - 2, y0 + st.label_h], fill=(238, 238, 238))
+    d.line([x0 + 2, y0 + st.label_h, x0 + CELL_W - 2, y0 + st.label_h], fill=(190, 190, 190), width=2)
+    f_ch = _bold(38)
+    d.text((x0 + 12, y0 + 36), c.char, fill=(45, 45, 45), font=f_ch, anchor="ls")
+    name = PUNCT_NAMES.get(c.char)
+    if name:
+        nx = x0 + 12 + int(d.textlength(c.char, font=f_ch)) + 10
+        size = 22
+        while size > 15 and d.textlength(name, font=_font(size)) > x0 + CELL_W - 36 - nx:
+            size -= 1
+        d.text((nx, y0 + 34), name, fill=(110, 110, 110), font=_font(size), anchor="ls")
+    d.text((x0 + CELL_W - 12, y0 + 34), str(c.vidx + 1), fill=(150, 150, 150), font=_font(22), anchor="rs")
+
+
+def render_page(page: int, variants: int = 3, title: str = "Handwriting font template",
+                version: int = CURRENT) -> Image.Image:
     cells, pages = layout(variants)
     if page >= pages:
-        return render_sentence_page(page - pages, variants, title)
+        return render_sentence_page(page - pages, variants, title, version)
+    st = STYLES[version]
     gray = np.full((H, W), 255, np.uint8)
     for c, (x0, y0) in CORNER_RECTS.items():
         _marker(gray, page * 4 + c, x0, y0)
-    _marker(gray, 40 + variants, *META_RECT)
+    _marker(gray, st.meta_base + variants, *META_RECT)
     img = Image.fromarray(gray).convert("RGB")
     d = ImageDraw.Draw(img)
 
-    f_big, f_small, f_lab = _font(46), _font(28), _font(26)
+    f_big, f_small = _font(46), _font(28)
     d.text((232, 96), f"{title}  -  page {page + 1}/{pages}", fill=(60, 60, 60), font=f_big)
-    d.text((232, 160), "Write each character inside its box, sitting on the solid line.",
-           fill=(90, 90, 90), font=f_small)
+    first = ("Write each character inside its box, sitting on the solid line." if version == 1 else
+             "Write each character below its grey label, sitting on the solid line.")
+    d.text((232, 160), first, fill=(90, 90, 90), font=f_small)
     d.text((232, 200), "Use a dark pen. Keep inside the box. Each repeat: write naturally, not identically.",
            fill=(90, 90, 90), font=f_small)
     d.text((1300, 96), "Photo: flat, bright light, all 4 corner", fill=(90, 90, 90), font=f_small)
@@ -132,18 +210,18 @@ def render_page(page: int, variants: int = 3, title: str = "Handwriting font tem
     guide = (205, 215, 235)
     guide2 = (222, 228, 242)
     border = (214, 214, 214)
-    label = (196, 196, 196)
+    by, xy, cy = st.base_y, st.base_y - st.xh, st.base_y - st.cap
     for c in cells:
         if c.page != page:
             continue
         x0, y0 = c.x0, c.y0
         d.rectangle([x0, y0, x0 + CELL_W, y0 + CELL_H], outline=border, width=2)
-        d.line([x0 + 6, y0 + BASE_Y, x0 + CELL_W - 6, y0 + BASE_Y], fill=guide, width=3)
+        d.line([x0 + 6, y0 + by, x0 + CELL_W - 6, y0 + by], fill=guide, width=3)
         for xx in range(x0 + 8, x0 + CELL_W - 8, 16):      # dashed x-height line
-            d.line([xx, y0 + XH_Y, xx + 8, y0 + XH_Y], fill=guide2, width=2)
+            d.line([xx, y0 + xy, xx + 8, y0 + xy], fill=guide2, width=2)
         for xx in range(x0 + 8, x0 + CELL_W - 8, 10):      # dotted cap line
-            d.line([xx, y0 + CAP_Y, xx + 3, y0 + CAP_Y], fill=guide2, width=2)
-        d.text((x0 + 8, y0 + 3), f"{c.char}  {c.vidx + 1}", fill=label, font=f_lab)
+            d.line([xx, y0 + cy, xx + 3, y0 + cy], fill=guide2, width=2)
+        _cell_label(d, c, st)
     return img
 
 
@@ -180,14 +258,14 @@ def _detect(gray: np.ndarray):
 
 
 def flatten_page(img_bgr: np.ndarray):
-    """Detect markers, return (warped gray page, page_index, variants_or_None)."""
+    """Detect markers, return (warped gray page, page_index, meta_marker_id_or_None)."""
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     corners, ids = _detect(gray)
     src, dst = [], []
     pages, meta = [], None
     for c, i in zip(corners, ids):
         if i >= 40:
-            meta = i - 40
+            meta = i
             x0, y0 = META_RECT
         else:
             pages.append(i // 4)
@@ -240,15 +318,49 @@ def ink_alpha(gray: np.ndarray, thr: float | None = None, soft: float = 0.17,
 _REF_CACHE: dict = {}
 
 
-def reference(page: int, variants: int) -> np.ndarray:
+def reference(page: int, variants: int, version: int = CURRENT) -> np.ndarray:
     """Blank printed page as a divisor: darkest value in a 7x7 neighbourhood, so a
     small misalignment of the scan does not leave ghost guide lines."""
-    key = (page, variants)
+    key = (page, variants, version)
     if key not in _REF_CACHE:
-        g = np.array(render_page(page, variants).convert("L"), np.float32) / 255.0
+        g = np.array(render_page(page, variants, version=version).convert("L"), np.float32) / 255.0
         g = cv2.erode(g, np.ones((7, 7), np.uint8))
-        _REF_CACHE[key] = np.clip(g, 0.5, 1.0)
+        _REF_CACHE[key] = np.clip(g, STYLES[version].ref_floor, 1.0)
     return _REF_CACHE[key]
+
+
+def prompt_mask(s: int, version: int) -> np.ndarray:
+    """Where the printed sentence prompts of a sentence page are, grown by a few px."""
+    key = ("prompt", s, version)
+    if key not in _REF_CACHE:
+        from .charset import SENTENCE_PAGES
+        im = Image.new("RGB", (W, H), (255, 255, 255))
+        d = ImageDraw.Draw(im)
+        lines = SENTENCE_PAGES[s] if s < len(SENTENCE_PAGES) else []
+        for k, text in enumerate(lines[:SENT_LINES]):
+            _sentence_prompt(d, k, text, version)
+        m = np.array(im.convert("L")) < 250
+        _REF_CACHE[key] = cv2.dilate(m.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    return _REF_CACHE[key]
+
+
+def drop_printed(alpha: np.ndarray, printed: np.ndarray, frac: float = 0.75) -> np.ndarray:
+    """Remove ink blobs that lie (almost) entirely on printed text: what is left of a
+    prompt when the print came out darker than the reference. Handwriting that crosses
+    the print reaches outside it and is kept whole."""
+    binm = (alpha > 0.35).astype(np.uint8)
+    n, lab = cv2.connectedComponents(binm, connectivity=8)
+    if n <= 1:
+        return alpha
+    total = np.bincount(lab.ravel(), minlength=n)
+    inside = np.bincount(lab[printed], minlength=n)
+    drop = inside >= frac * np.maximum(total, 1)
+    drop[0] = False
+    out = alpha.copy()
+    out[drop[lab]] = 0
+    # faint fringe below the blob threshold that sits on the print
+    out[printed & (lab == 0)] = 0
+    return out
 
 
 def _clean_cell(alpha: np.ndarray):
@@ -275,7 +387,7 @@ def _clean_cell(alpha: np.ndarray):
     return out, clipped, int(keep.sum())
 
 
-def parse_sentence_page(warped: np.ndarray, s: int, variants: int):
+def parse_sentence_page(warped: np.ndarray, s: int, variants: int, version: int = CURRENT):
     """Handwriting of one sentence page -> (samples, records, info)."""
     from .charset import SENTENCE_PAGES
     from .freeform import FreeformError, extract_lines, page_components
@@ -283,7 +395,9 @@ def parse_sentence_page(warped: np.ndarray, s: int, variants: int):
         return [], [], {}
     pg = grid_pages(variants) + s
     region = (slice(SENT_Y0, SENT_Y0 + SENT_LINES * SENT_PITCH), slice(SENT_X0, SENT_X1))
-    alpha = ink_alpha(warped, ref=reference(pg, variants), region=region)
+    alpha = ink_alpha(warped, ref=reference(pg, variants, version), region=region)
+    if version >= 2:
+        alpha = drop_printed(alpha, prompt_mask(s, version))
     keep = np.zeros_like(alpha)
     bands = []
     for k in range(SENT_LINES):
@@ -315,22 +429,25 @@ def parse_template_pages(images: list[np.ndarray], variants: int | None = None):
         except TemplateError as e:
             report["errors"].append(f"image {idx + 1}: {e}")
             continue
-        v = meta or variants or 3
+        version, v = decode_meta(meta) if meta is not None else (CURRENT, 0)
+        v = v or variants or 3
+        st = STYLES[version]
+        crop_top = st.label_h + (2 if version >= 2 else 0)   # v2: skip the rule under the label
         if v not in cells_by_variants:
             cells_by_variants[v] = layout(v)[0]
         report["pages_found"].append(page + 1)
         if page >= layout(v)[1]:
-            sm, rec, info = parse_sentence_page(warped, page - layout(v)[1], v)
+            sm, rec, info = parse_sentence_page(warped, page - layout(v)[1], v, version)
             samples.extend(sm)
             report["records"].extend(rec)
             report["sentence_pages"].append({"page": page - layout(v)[1], **{k: x for k, x in info.items() if k != "records"}})
             continue
         region = (slice(GRID_Y0, GRID_Y0 + ROWS * CELL_H), slice(GRID_X0, GRID_X0 + COLS * CELL_W))
-        alpha_page = ink_alpha(warped, ref=reference(page, v), region=region)
+        alpha_page = ink_alpha(warped, ref=reference(page, v, version), region=region)
         for c in cells_by_variants[v]:
             if c.page != page:
                 continue
-            x0, y0 = c.x0 + 9, c.y0 + LABEL_H
+            x0, y0 = c.x0 + 9, c.y0 + crop_top
             x1, y1 = c.x0 + CELL_W - 9, c.y0 + CELL_H - 7
             a = alpha_page[y0:y1, x0:x1]
             a, clipped, ncomp = _clean_cell(a)
@@ -342,7 +459,7 @@ def parse_template_pages(images: list[np.ndarray], variants: int | None = None):
             ty0, ty1 = max(0, top - pad), min(a.shape[0], bot + pad)
             tx0, tx1 = max(0, left - pad), min(a.shape[1], right + pad)
             m = (a[ty0:ty1, tx0:tx1] * 255).astype(np.uint8)
-            baseline = (BASE_Y - LABEL_H) - ty0
+            baseline = (st.base_y - crop_top) - ty0
             samples.append(GlyphSample(
                 sid=f"t{page}_{c.vidx}_{ord(c.char)}", key=f"t{page}_{c.vidx}_{ord(c.char)}", char=c.char, source="template", mask=m,
                 baseline=float(baseline), clipped=bool(clipped), row=(c.y0 - GRID_Y0) // CELL_H,
