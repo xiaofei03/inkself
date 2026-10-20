@@ -306,6 +306,8 @@ function summarize(by) {
 }
 function renderNotes() {
   const bits = [];
+  const nScr = (S.scribbles || []).length;
+  if (nScr) bits.push(`有 <b>${nScr}</b> 处写错后涂改的笔迹已单独放到一边，不会当成正常字形。<button class="link" type="button" id="seeScr">查看</button>`);
   if (S.suspect) bits.push(`有 <b>${S.suspect}</b> 个从句子里切出的字形看起来像别的字，已自动忽略。`);
   const weak = (S.text_sources || []).filter(s => s.weak);
   if (weak.length) bits.push('有句子页写得太紧、字母连在一起，只用来测量单词间距。下次可以写松一点。');
@@ -324,11 +326,29 @@ async function openDrawer(c) {
   $('#dX').focus();
   await fillDrawer();
 }
+const srcName = g => g.source === 'template' ? '格子页' : g.source.startsWith('sent') ? '句子页' : '自由书写';
+async function openScribbles() {
+  dChar = '\u0000'; lastFocus = document.activeElement;
+  $('#dTitle').textContent = '涂改';
+  $('#dHint').textContent = '这些是写错后涂掉的笔迹，已从字体里拿掉。如果哪一个其实是正常的字，点它就能恢复。打开“加入涂改效果”后，字体会偶尔用它们制造一处笔误。';
+  $('#dGl').innerHTML = '';
+  $('#drawer').classList.add('on'); $('#dBg').classList.add('on'); $('#drawer').setAttribute('aria-hidden', 'false');
+  $('#dX').focus();
+  await fillDrawer();
+}
 async function fillDrawer() {
   if (dChar == null) return;
+  if (dChar === '\u0000') {
+    const list = S.scribbles || [];
+    $('#dGl').innerHTML = list.length ? list.map((g, i) => `<button style="--i:${i}" class="g scr" data-sid="${g.sid}" data-scr="1"><img alt="" src="${glyphUrl(g.sid)}"><small>${srcName(g)}${g.char ? ' · 写在 “' + esc(g.char) + '” 处' : ''}</small></button>`).join('')
+      : '<p class="empty">没有找到涂改。</p>';
+    return;
+  }
   const r = await api(`/jobs/${job}/glyphs/${dChar.codePointAt(0)}`);
   if (!r.glyphs.length) { $('#dGl').innerHTML = '<p class="empty">这个字符还没有样本。</p>'; return; }
-  $('#dGl').innerHTML = r.glyphs.map((g, i) => `<button style="--i:${i}" class="g${g.enabled ? '' : ' off'}${g.suspect ? ' sus' : ''}${g.clipped ? ' clip' : ''}" data-sid="${g.sid}" ${g.suspect ? 'disabled' : ''} aria-pressed="${g.enabled}"><img alt="" src="${glyphUrl(g.sid)}"><small>${g.source === 'template' ? '格子页' : g.source.startsWith('sent') ? '句子页' : '自由书写'}${g.clipped ? ' · 笔画超出格子' : ''}</small></button>`).join('');
+  $('#dGl').innerHTML = r.glyphs.map((g, i) => g.scribble
+    ? `<button style="--i:${i}" class="g scr" data-sid="${g.sid}" data-scr="1"><img alt="" src="${glyphUrl(g.sid)}"><small>${srcName(g)}</small></button>`
+    : `<button style="--i:${i}" class="g${g.enabled ? '' : ' off'}${g.suspect ? ' sus' : ''}${g.clipped ? ' clip' : ''}" data-sid="${g.sid}" ${g.suspect ? 'disabled' : ''} aria-pressed="${g.enabled}"><img alt="" src="${glyphUrl(g.sid)}"><small>${srcName(g)}${g.clipped ? ' · 笔画超出格子' : ''}</small></button>`).join('');
 }
 function closeDrawer() {
   $('#drawer').classList.remove('on'); $('#dBg').classList.remove('on'); $('#drawer').setAttribute('aria-hidden', 'true');
@@ -372,6 +392,8 @@ const params = () => ({
   use_profile: $('#cProf').checked,
   rotate: $('#cRot').checked,
   kerning: $('#cKern').checked,
+  scribble: $('#cScr').checked,
+  scribble_rate: +$('#rScr').value / 1000,
 });
 function scheduleBuild(ms = 550) {
   clearTimeout(buildTimer);
@@ -417,6 +439,10 @@ function renderBuilt() {
     a.profile ? `<li class="hi"><b>已按你的字距与大小排版</b></li>` : '',
     `<li>TTF ${kb(r.sizes.ttf)} · WOFF2 ${kb(r.sizes.woff2)}</li>`,
   ].join('');
+  const sc = r.scribble || {};
+  $('#scrNote').textContent = !$('#cScr').checked ? '' : sc.on
+    ? (sc.synthetic ? '没找到你的涂改笔迹，先用你的笔画粗细画了一个。' : `用了你的 ${sc.marks} 处涂改笔迹，大约每 ${Math.round(1 / Math.max(sc.expected_rate, 1e-3))} 个字母出现一次。`)
+    : sc.reason === 'needs_rotation' ? '需要打开“自动轮换变体”，变体数量至少 2。' : '';
   if (r.missing?.length) note('#msg3', `缺少 ${r.missing.map(esc).join(' ')}，这些字符会用系统字体显示。`);
   specimen();
 }
@@ -458,10 +484,12 @@ function wire() {
   $('#file').addEventListener('change', e => { uploadTemplate([...e.target.files]); e.target.value = ''; });
   $('#fileFree').addEventListener('change', e => { uploadFree(e.target.files[0]); e.target.value = ''; });
 
+  $('#notes2').addEventListener('click', e => { if (e.target.closest('#seeScr')) openScribbles(); });
   $('#board').addEventListener('click', e => { const b = e.target.closest('.cellb'); if (b && S?.total) openDrawer(b.dataset.c); });
   $('#dGl').addEventListener('click', async e => {
     const g = e.target.closest('.g'); if (!g || g.disabled) return;
-    S = await post(`/jobs/${job}/toggle`, { sid: g.dataset.sid, enabled: g.classList.contains('off') });
+    if (g.dataset.scr) S = await post(`/jobs/${job}/scribble`, { sid: g.dataset.sid, scribble: false });
+    else S = await post(`/jobs/${job}/toggle`, { sid: g.dataset.sid, enabled: g.classList.contains('off') });
     await fillDrawer(); render(); scheduleBuild(900);
   });
   $('#dX').addEventListener('click', closeDrawer); $('#dBg').addEventListener('click', closeDrawer);
@@ -475,6 +503,8 @@ function wire() {
   $('#rVary').addEventListener('input', () => { $('#cAuto').checked = false; syncVary(); scheduleBuild(); });
   $('#cAuto').addEventListener('change', () => { syncVary(); scheduleBuild(); });
   function syncVary() { $('#oVary').textContent = $('#cAuto').checked ? '自动' : ($('#rVary').value / 100).toFixed(2); }
+  $('#cScr').addEventListener('change', () => { $('#scrRng').hidden = !$('#cScr').checked; scheduleBuild(200); });
+  bind('#rScr', '#oScr', v => (v / 10).toFixed(1) + '%');
   ['#cProf', '#cRot', '#cKern'].forEach(i => $(i).addEventListener('change', () => scheduleBuild(200)));
   $('#family').addEventListener('input', () => scheduleBuild(900));
 

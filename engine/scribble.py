@@ -48,7 +48,8 @@ def texture(binm: np.ndarray, pen: float) -> dict:
 
 
 def is_scribbled(tex: dict) -> bool:
-    return tex["score"] >= 0.9 or (tex["small_holes"] >= 3 and tex["width"] >= 1.12)
+    # strokes clearly wider than the pen are required: letters like $ # & @ also enclose holes
+    return tex["width"] >= 1.1 and (tex["score"] >= 0.9 or tex["small_holes"] >= 3)
 
 
 def split_groups(alpha: np.ndarray, ch: str) -> list[tuple[int, int]]:
@@ -66,7 +67,7 @@ def split_groups(alpha: np.ndarray, ch: str) -> list[tuple[int, int]]:
     for x0, x1, a in comps[1:]:
         g = groups[-1]
         gap = x0 - g[1]
-        if gap < 0.25 * min(x1 - x0, g[1] - g[0]) + 2:     # overlapping or touching columns
+        if gap < 3:                                          # overlapping or touching columns
             g[1] = max(g[1], x1); g[2] += a
         else:
             groups.append([x0, x1, a])
@@ -75,7 +76,16 @@ def split_groups(alpha: np.ndarray, ch: str) -> list[tuple[int, int]]:
     amax = max(g[2] for g in groups)
     small_char = ch in ".,'`-_:;"
     # tiny specks are noise, not a second attempt (a full stop is the exception)
-    groups = [g for g in groups if g[2] >= (0.08 if small_char else 0.18) * amax]
+    groups = [g for g in groups if g[2] >= (0.02 if small_char else 0.18) * amax]
+    if not small_char and len(groups) >= 2:
+        # a second attempt is letter-sized; a short piece beside a letter (a drifting i-dot,
+        # a detached stroke) is part of it
+        hs = []
+        for g in groups:
+            rows = np.where(binm[:, g[0]:g[1]].any(axis=1))[0]
+            hs.append(rows.max() - rows.min() + 1 if len(rows) else 0)
+        if min(hs) < 0.5 * max(hs):
+            return []
     if len(groups) < 2:
         return []
     return [(int(g[0]), int(g[1])) for g in groups]
@@ -94,6 +104,45 @@ def pick_keeper(parts: list[np.ndarray], ch: str, pen: float) -> int:
         if key is None or k < key:
             best, key = i, k
     return best
+
+
+def split_cells(samples) -> list:
+    """Split every grid-cell sample that holds two separate attempts (one of them a
+    mistake) into one sample per attempt. The likeliest real character keeps the cell's
+    id; the others become scribble samples. Returns the new sample list."""
+    from .samples import GlyphSample
+    tmpl = [s for s in samples if s.source == "template" and not s.synthetic and not s.scribble]
+    if not tmpl:
+        return samples
+    pen = float(np.median([pen_width(s.mask > 127) for s in tmpl]))
+    out = []
+    for s in samples:
+        if s not in tmpl or s.cell or s.user_set:
+            out.append(s); continue
+        a = s.mask.astype(np.float32) / 255
+        groups = split_groups(a, s.char)
+        if not groups:
+            out.append(s); continue
+        parts = []
+        for gx0, gx1 in groups:
+            pa = np.zeros_like(a)
+            pa[:, gx0:gx1] = a[:, gx0:gx1]
+            ys, xs = np.where(pa > 0.5)
+            if len(xs) < 30:
+                continue
+            y0, x0 = max(0, ys.min() - 3), max(0, xs.min() - 3)
+            m = (pa[y0:ys.max() + 4, x0:xs.max() + 4] * 255).astype(np.uint8)
+            parts.append((m, y0))
+        if len(parts) < 2:
+            out.append(s); continue
+        keep = pick_keeper([m for m, _ in parts], s.char, pen)
+        for i, (m, y0) in enumerate(parts):
+            sid = s.sid if i == keep else f"{s.sid}-g{i}"
+            out.append(GlyphSample(
+                sid=sid, key=sid if i != keep else s.key, char=s.char, source=s.source, mask=m,
+                baseline=s.baseline - y0, clipped=s.clipped, enabled=s.enabled, row=s.row,
+                xh_hint=s.xh_hint, xh_px=s.xh_px, scribble=i != keep, cell=s.sid))
+    return out
 
 
 def resolve(samples) -> int:
@@ -145,6 +194,23 @@ def resolve(samples) -> int:
         # unlike the writer's other samples of this character -> overwritten letter
         s.scribble = bool(typ) and d > 1.6 * max(typ) or (not typ and tex["score"] >= 1.4)
     return sum(1 for s in samples if s.scribble)
+
+
+def isolate_suspects(samples) -> int:
+    """A glyph from running text that failed verification and is scribbled over was a
+    crossed-out attempt the alignment mistook for a letter: set it aside as such."""
+    n = 0
+    for src in {s.source for s in samples if s.source != "template"}:
+        grp = [s for s in samples if s.source == src and not s.synthetic]
+        clean = [s for s in grp if not s.suspect and not s.scribble][:60]
+        if len(clean) < 5:
+            continue
+        pen = float(np.median([pen_width(s.mask > 127) for s in clean]))
+        for s in grp:
+            if s.suspect and not s.scribble and not s.user_set and is_scribbled(texture(s.mask > 127, pen)):
+                s.scribble = True; s.suspect = False
+                n += 1
+    return n
 
 
 # ------------------------------------------------------------------ synthetic fallback

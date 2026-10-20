@@ -573,3 +573,11 @@ body { background:
   .board.blank .cellb .big { animation: none; }
   .page.working::after { animation: none; opacity: .6; transform: none; width: 100%; }
 }
+
+/* crossed-out attempts set aside from the font */
+.g.scr { border-style: dashed; border-color: #c79a1a; }
+.g.scr img { opacity: .55; }
+.g.scr::after { content: "涂改，已隔离 · 点击恢复"; position: absolute; left: 6px; right: 6px; top: 5px; font-size: 11px; line-height: 1.3; color: #9a7410; }
+.g.scr.back::after { content: "点击设为涂改"; color: var(--muted); }
+.note .link { margin-left: 6px; }
+.rng-note { display: block; margin-top: 6px; color: var(--muted); font-size: 12.5px; line-height: 1.4; }

@@ -297,13 +297,15 @@ def verify_samples(samples: list[GlyphSample]) -> int:
     matched to (touching letters make the alignment slip). Uses the writer's own single-letter
     cells as ground truth where there are any; otherwise checks consistency within the char.
     Returns the number of samples flagged."""
-    from .scribble import resolve
+    from .scribble import isolate_suspects, resolve, split_cells
+    samples[:] = split_cells(samples)
     prepare_samples(samples)
     compute_xheights(samples)
     resolve(samples)
     n = _verify_once(samples)
     _calibrate_text_scale(samples)
     n = _verify_once(samples)
+    n -= isolate_suspects(samples)
     for x in samples:
         x.weak = False
     for src in {x.source for x in samples if x.source != "template" and not x.synthetic}:

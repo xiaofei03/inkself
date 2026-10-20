@@ -53,6 +53,9 @@ def load(job: str) -> dict:
     if not f.exists():
         raise HTTPException(404, "unknown or expired job")
     st = pickle.loads(f.read_bytes())
+    if not st.get("scribble_checked") and st.get("samples"):
+        _refresh(st)                    # jobs from before mistakes were set aside: re-check once
+    st["scribble_checked"] = True
     _cache[job] = st
     return st
 
@@ -120,7 +123,7 @@ def _decode(data: bytes, name: str) -> list[np.ndarray]:
 # ------------------------------------------------------------------ views
 
 def _usable(s: GlyphSample) -> bool:
-    return s.enabled and not s.suspect and not s.weak
+    return s.enabled and not s.suspect and not s.weak and not s.scribble
 
 
 def summary(st: dict) -> dict:
@@ -128,6 +131,8 @@ def summary(st: dict) -> dict:
     per: dict[str, dict] = {c: {"count": 0, "enabled": 0, "thumb": None} for c in CHARS}
     best: dict[str, tuple] = {}
     for s in samples:
+        if s.scribble:
+            continue
         e = per.setdefault(s.char, {"count": 0, "enabled": 0, "thumb": None})
         e["count"] += 1
         if _usable(s):
@@ -152,7 +157,9 @@ def summary(st: dict) -> dict:
         "rev": st.get("rev", 0),
         "total": len(samples),
         "enabled": sum(1 for s in samples if _usable(s)),
-        "suspect": sum(1 for s in samples if s.suspect),
+        "suspect": sum(1 for s in samples if s.suspect and not s.scribble),
+        "scribbles": [{"sid": s.sid, "char": s.char, "source": s.source, "user_set": s.user_set}
+                      for s in samples if s.scribble],
         "covered": len(have),
         "wanted": len(CHARS),
         "missing": [c for c in CHARS if c not in have],
@@ -243,7 +250,8 @@ def delete_job(job: str):
 def _merge(st: dict, new: list[GlyphSample], replace_sources: set | None = None, records: list | None = None):
     keys = {s.key for s in new if s.key}
     rs = replace_sources or set()
-    kept = [s for s in st["samples"] if not (s.key and s.key in keys) and s.source not in rs]
+    kept = [s for s in st["samples"] if not (s.key and s.key in keys) and not (s.cell and s.cell in keys)
+            and s.source not in rs]
     st["samples"] = kept + new
     if records is not None:
         st["records"] = [r for r in st.get("records", []) if r["source"] not in rs] + records
@@ -303,7 +311,7 @@ def glyph_list(job: str, char_code: int):
     st = load(job)
     ch = chr(char_code)
     res = [{"sid": s.sid, "enabled": s.enabled, "clipped": s.clipped, "source": s.source,
-            "suspect": s.suspect, "weak": s.weak, "cost": round(s.cost, 2)}
+            "suspect": s.suspect, "weak": s.weak, "cost": round(s.cost, 2), "scribble": s.scribble}
            for s in st["samples"] if s.char == ch]
     return {"char": ch, "glyphs": res}
 
@@ -360,6 +368,28 @@ def toggle(job: str, body: dict):
     return summary(st)
 
 
+@app.post("/api/jobs/{job}/scribble")
+def mark_scribble(job: str, body: dict):
+    """The user overrides the automatic decision: a set-aside part is really the letter
+    (scribble=false), or a glyph is really a crossed-out mistake (scribble=true)."""
+    with _lock(job):
+        st = load(job)
+        sid, val = body.get("sid"), bool(body.get("scribble"))
+        hit = [s for s in st["samples"] if s.sid == sid]
+        if not hit:
+            raise HTTPException(404, "no such glyph")
+        for s in hit:
+            s.scribble = val; s.user_set = True
+            if not val and s.cell:
+                # the restored part replaces the attempt that was kept for that cell
+                for o in st["samples"]:
+                    if o is not s and (o.cell == s.cell) and not o.scribble:
+                        o.scribble = True; o.user_set = True
+        _refresh(st)
+        save(job, st)
+    return summary(st)
+
+
 @app.post("/api/jobs/{job}/build")
 def build(job: str, body: dict):
     with _lock(job):
@@ -375,6 +405,8 @@ def build(job: str, body: dict):
             seed=int(body.get("seed", 1)),
             variation=None if body.get("variation") in (None, "auto") else float(np.clip(body["variation"], 0, 1.5)),
             profile=st.get("profile"), use_profile=bool(body.get("use_profile", True)),
+            scribble=bool(body.get("scribble", False)),
+            scribble_rate=float(np.clip(body.get("scribble_rate", 0.015), 0.002, 0.1)),
         )
         if not any(_usable(s) for s in st["samples"]):
             raise HTTPException(422, "Upload some handwriting first.")

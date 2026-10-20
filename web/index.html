@@ -7,7 +7,7 @@
 <link rel="icon" href="/logo-mark.svg" type="image/svg+xml">
 <meta name="description" content="拍几页手写，几十秒得到可安装的个人字体。同一个字母有多种写法，自动轮换。">
 <link rel="preload" href="/fonts/demo-hand.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/app.css?v=14">
+<link rel="stylesheet" href="/app.css?v=15">
 <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
@@ -136,6 +136,8 @@
           <label class="chk"><input type="checkbox" id="cProf" checked><span>按我的写字习惯排版<small>使用第 2 步测得的间距和大小比例</small></span></label>
           <label class="chk"><input type="checkbox" id="cRot" checked><span>自动轮换变体<small>关闭后每个字母固定一种写法</small></span></label>
           <label class="chk"><input type="checkbox" id="cKern" checked><span>字对微调（kern）</span></label>
+          <label class="chk"><input type="checkbox" id="cScr"><span>加入涂改效果<small>偶尔在某个字母前留一处划掉的笔误，用的是你自己的涂改笔迹，位置随机，不固定在某个字母上</small></span></label>
+          <div class="rng" id="scrRng" hidden><div class="top"><span>涂改频率</span><output id="oScr">1.5%</output></div><input type="range" id="rScr" min="5" max="50" step="5" value="15" aria-label="涂改频率"><small class="rng-note" id="scrNote"></small></div>
         </div>
 
         <div class="desk">
@@ -189,6 +191,6 @@
   <div class="gl" id="dGl"></div>
 </aside>
 
-<script src="/app.js?v=8"></script>
+<script src="/app.js?v=9"></script>
 </body>
 </html>

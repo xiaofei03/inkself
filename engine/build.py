@@ -46,6 +46,8 @@ class BuildOptions:
     variation: float | None = None  # synthesised variation: 0 none .. 1.5 max; None = auto (from profile)
     profile: dict | None = None     # measured handwriting profile (see analysis.py)
     use_profile: bool = True        # apply spacing / word gap / size calibration from the profile
+    scribble: bool = False          # now and then a crossed-out attempt in front of a letter
+    scribble_rate: float = 0.015    # share of letters that get one (needs rotation, 2+ variants)
 
 
 def glyph_name(ch: str) -> str:
@@ -64,7 +66,7 @@ def choose_variants(samples: list[GlyphSample], opts: BuildOptions):
     compute_xheights(samples)
     by_char: dict[str, list[GlyphSample]] = {}
     for s in samples:
-        if s.enabled and not s.synthetic and not s.suspect and not s.weak:
+        if s.enabled and not s.synthetic and not s.suspect and not s.weak and not s.scribble:
             by_char.setdefault(s.char, []).append(s)
     chosen: dict[str, list[GlyphSample]] = {}
     stats: dict[str, dict] = {}
@@ -93,7 +95,7 @@ def _outline(sample: GlyphSample, opts: BuildOptions, size_adj: dict | None = No
     if size_adj and sample.source == "template":
         s *= size_adj.get(sample.char, 1.0)
     baseline = sample.baseline
-    if sample.char in BASELINE_SITTERS and opts.baseline_snap > 0:
+    if sample.char and sample.char in BASELINE_SITTERS and opts.baseline_snap > 0:
         off = float(np.clip(sample.ink_bottom - baseline, -0.6 * xh, 0.6 * xh))
         baseline = baseline + opts.baseline_snap * off
     level = float(np.clip(sample.level - 0.09 * opts.weight, 0.3, 0.7))
@@ -289,7 +291,7 @@ def design_rotation(V: int, attempts: int = 400, seed: int = 11):
         x = nxt[stt]
         seq.append(x)
         stt = stt[1:] + (x,)
-    return {"k": k, "next": nxt, "prefix": prefix, "period": period, "seq": seq[:60]}
+    return {"k": k, "next": nxt, "prefix": prefix, "period": period, "seq": seq[:60], "cycle": path[j:]}
 
 
 def rotation_fea(V: int, classes: dict[int, str], tables) -> str:
@@ -302,8 +304,86 @@ def rotation_fea(V: int, classes: dict[int, str], tables) -> str:
         ctx = " ".join(f"@V{c}" for c in pre)
         lines.append(f"  sub {ctx} @V0' by @V{x};")
     lines.append("} HW_ROTATE;")
-    lines.append("feature calt { lookup HW_ROTATE; } calt;")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- crossed-out letters
+
+SCRIBBLE_TARGETS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def scribble_marks(samples: list[GlyphSample], opts: BuildOptions) -> tuple[list, bool]:
+    """Outlines of the writer's own crossed-out attempts; a synthetic scribble drawn with
+    their pen width when there are none. Returns (outlines, synthetic)."""
+    from .scribble import pen_width, synthetic_mark
+    outs = []
+    for s in samples:
+        if s.scribble and s.enabled:
+            o = _outline(s, opts)
+            if o and o[1] <= 2.2 * XH and o[2] <= 2.2 * XH and o[2] - o[3] >= 0.4 * XH:   # not a speck
+                outs.append(_on_baseline(o))
+    if outs:
+        return outs, False
+    real = [s for s in samples if s.source == "template" and not s.synthetic and not s.scribble]
+    if not real:
+        return [], True
+    xh = float(np.median([s.xh_px for s in real if s.xh_px > 0] or [60.0]))
+    pen = float(np.median([pen_width(s.mask > 127) for s in real[:40]]))
+    for k in range(3):
+        m = synthetic_mark(xh, pen, seed=opts.seed * 7 + k)
+        pad = int(pen * 2 + 4)
+        g = GlyphSample(sid=f"synth-x{k}", char="", source="synthetic", mask=m,
+                        baseline=float(pad + 0.98 * xh), xh_px=xh, synthetic=True, scribble=True)
+        o = _outline(g, opts)
+        if o:
+            outs.append(_on_baseline(o))
+    return outs, True
+
+
+def _on_baseline(o):
+    """A crossed-out attempt stands on the line like the letter written after it."""
+    tt, w, top, bot = o
+    dy = -bot - 0.02 * XH
+    return [[(x, y + dy, on) for x, y, on in c] for c in tt], w, top + dy, bot + dy
+
+
+def scribble_fea(tables, targets: dict[int, list[tuple[str, str]]], rate: float, seed: int) -> tuple[str, dict]:
+    """Contextual rule set that swaps a letter for its crossed-out version now and then.
+
+    OpenType has no randomness, but the variant rotation already walks a long, irregular
+    cycle of states. A handful of those states is picked, and in each one only a random
+    part of the alphabet is affected, so where a crossed-out letter appears depends on the
+    rotation *and* on the text: no fixed letter, no fixed spacing."""
+    cyc = tables["cycle"]
+    P = len(cyc)
+    rng = random.Random(seed * 1009 + 17)
+    # about one glyph in five is a space or punctuation mark, which never gets a scribble;
+    # many states with a small share of the alphabet each keep the spacing irregular
+    per_glyph = rate * 0.8
+    n = int(np.clip(np.ceil(per_glyph * P / 0.3), 1, max(1, P // 4)))
+    frac = float(np.clip(per_glyph * P / n, 0.1, 1.0))
+    # spread the chosen states around the cycle, with jitter
+    step = P / n
+    picks = sorted({int((i * step + rng.uniform(0, step)) % P) for i in range(n)})
+    lines, classes = [], []
+    rules = []
+    for pi, idx in enumerate(picks):
+        st = cyc[idx]
+        x = tables["next"][st]
+        pairs = targets.get(x, [])
+        if not pairs:
+            continue
+        sub = [p for p in pairs if rng.random() < frac] or [rng.choice(pairs)]
+        src = " ".join(a for a, _ in sub); dst = " ".join(b for _, b in sub)
+        classes.append(f"@SCS{pi} = [{src}];")
+        classes.append(f"@SCD{pi} = [{dst}];")
+        ctx = " ".join(f"@V{c}" for c in st)
+        rules.append(f"  sub {ctx} @SCS{pi}' by @SCD{pi};")
+    if not rules:
+        return "", {}
+    lines = classes + ["lookup HW_SCRIBBLE {"] + rules + ["} HW_SCRIBBLE;"]
+    return "\n".join(lines), {"states": len(rules), "period": P, "letter_share": round(frac, 2),
+                              "expected_rate": round(len(rules) * frac / P / 0.8, 4)}
 
 
 # ---------------------------------------------------------------- main build
@@ -427,8 +507,36 @@ def build_font(samples: list[GlyphSample], opts: BuildOptions, out_dir: str, bas
         if target in glyphs:
             cmap[cp] = glyph_name(target)
 
-    full_asc = int(max(850, max(all_top) + 40))            # never clip any glyph (Windows)
-    full_desc = int(max(260, -min(all_bot) + 40))
+    # ---- crossed-out attempts (optional): "<scribble> <letter>" glyphs, swapped in by calt
+    sc_targets: dict[int, list[tuple[str, str]]] = {}
+    sc_info = {"on": False}
+    sc_ext: list[float] = []
+    if opts.scribble:
+        if V < 2 or not opts.rotate:
+            sc_info["reason"] = "needs_rotation"
+        else:
+            marks, synth = scribble_marks(samples, opts)
+            if not marks:
+                sc_info["reason"] = "no_marks"
+            for ch in (SCRIBBLE_TARGETS if marks else ""):
+                if ch not in glyphs:
+                    continue
+                base = glyph_name(ch)
+                for k, v in enumerate(glyphs[ch]["variants"]):
+                    h = int(hashlib.md5(f"{opts.seed}:{ch}:{k}:x".encode()).hexdigest()[:8], 16)
+                    mt, mw, mtop, mbot = marks[h % len(marks)]
+                    gap = pad * (1.6 + 0.8 * ((h >> 8) % 100) / 100)   # a slightly uneven restart
+                    shift = mw + gap
+                    cont = [[(x + v["lsb"], y, on) for x, y, on in c] for c in mt]
+                    cont += [[(x + v["lsb"] + shift, y, on) for x, y, on in c] for c in v["contours"]]
+                    n = vname(base, k) + ".sc"
+                    add(n, _make_glyph(cont, 0), v["adv"] + shift, v["lsb"])
+                    sc_ext.extend((mtop, mbot))
+                    sc_targets.setdefault(k, []).append((vname(base, k), n))
+            sc_info.update({"marks": len(marks), "synthetic": synth})
+
+    full_asc = int(max(850, max(all_top + sc_ext) + 40))            # never clip any glyph (Windows)
+    full_desc = int(max(260, -min(all_bot + sc_ext) + 40))
     asc = int(max(820, np.percentile(all_top, 97) + 50))    # line spacing: ignore rare tall glyphs
     desc = int(max(240, -np.percentile(all_bot, 3) + 50))
     cap = int(np.median([glyphs[c]["variants"][0]["top"] for c in "HEBDF" if c in glyphs] or [700]))
@@ -475,6 +583,15 @@ def build_font(samples: list[GlyphSample], opts: BuildOptions, out_dir: str, bas
         tables = design_rotation(V)
         rot_info = {"period": tables["period"], "context": tables["k"], "preview_sequence": tables["seq"][:30]}
         fea.append(rotation_fea(V, classes, tables))
+        calt = ["lookup HW_ROTATE;"]
+        if sc_targets:
+            rate = float(np.clip(opts.scribble_rate, 0.002, 0.1))
+            sfea, sstat = scribble_fea(tables, sc_targets, rate, opts.seed)
+            if sfea:
+                fea.append(sfea)
+                calt.append("lookup HW_SCRIBBLE;")
+                sc_info.update({"on": True, "rate": rate, **sstat})
+        fea.append("feature calt { " + " ".join(calt) + " } calt;")
     kern_pairs = []
     n_obs_pairs = 0
     if opts.kerning:
@@ -522,6 +639,7 @@ def build_font(samples: list[GlyphSample], opts: BuildOptions, out_dir: str, bas
         "synthetic_total": sum(stats[c]["synthetic"] for c in present),
         "kern_pairs": len(kern_pairs), "rotation": rot_info,
         "qa": {"replaced_variants": qa_replaced, "warnings": qa_warnings},
+        "scribble": sc_info,
         "applied": {"profile": bool(prof), "pad": round(pad, 1), "space": int(space_adv),
                     "variation": round(used_variation, 2), "size_adjusted_chars": len(size_adj),
                     "observed_pairs": n_obs_pairs},

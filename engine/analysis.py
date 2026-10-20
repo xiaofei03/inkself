@@ -130,7 +130,7 @@ def analyse(records: list[dict], samples) -> dict | None:
     # ---- slant of upright strokes ----------------------------------------------------
     sl = []
     for s in samples:
-        if s.synthetic or s.char not in "lIit1hbdkTf|":
+        if s.synthetic or s.scribble or s.char not in "lIit1hbdkTf|":
             continue
         m = s.mask > 127
         ys, xs = np.nonzero(m)
@@ -152,7 +152,7 @@ def cell_heights(samples) -> dict[str, list]:
     single-letter grid cells."""
     out: dict[str, list[float]] = defaultdict(list)
     for s in samples:
-        if s.source != "template" or s.clipped or s.xh_px <= 0:
+        if s.source != "template" or s.clipped or s.scribble or s.xh_px <= 0:
             continue
         out[s.char].append((s.baseline - s.ink_top) / s.xh_px)
     return out
