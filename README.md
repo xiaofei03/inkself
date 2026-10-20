@@ -55,8 +55,16 @@ web/      单页前端 index.html + app.css + app.js（手写标题动画、字�
 tests/    make_synthetic 合成测试照片 · stress 压力测试 · smoke_test 冒烟测试
 ```
 
+### 质量把关（`engine/qa.py`）
+
+- **按实际笔迹定基线**：格子页不再信任印刷的参考线，而是逐行取「坐在基线上的字母」的墨迹底部中位数；g p q y 按 x 高度从字形顶部推出基线，保证下伸部真的下伸。
+- **清除杂点**：格子里落在字母左右、离主体较远的小墨点会被去掉（i/j 的点、: ; 等多笔画字符不受影响）。
+- **逐变体检查**：过宽（多半切进了别的笔画）、该下伸却没下伸、逗号飘在基线上方、偏离基线过多的变体会被自动替换为合格变体的扰动版本；全部不合格的字符记在报告 `qa.warnings` 里。`- + =` 放到 x 高度中间，`' "` 挂在升部线上。
+- **整字体检查**：生成后核对名称表（Mac/Windows）、OS/2 代码页（Latin 1）、Regular 样式位、fsType、cmap、Windows 裁切和 FreeType 可读性；不合格直接报错，不会把有问题的文件交给用户。
+
 测试：
 ```bash
+python tests/test_font_quality.py        # 基线、杂点、元数据回归测试（不需要照片）
 python tests/make_synthetic.py /tmp/synth <放手写风格字体的目录>
 python tests/smoke_test.py /tmp/synth
 ```

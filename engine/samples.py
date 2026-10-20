@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .charset import XH_CHARS
+from .charset import BASELINE_SITTERS, XH_CHARS
 
 
 @dataclass
@@ -26,6 +26,7 @@ class GlyphSample:
     suspect: bool = False        # failed verification (probably mis-segmented); ignored by the builder
     xh_hint: float = 0.0         # label-free x-height of the source page, when known (px)
     weak: bool = False           # comes from a page where most glyphs failed verification
+    row: int = -1                # template grid row on its page (-1: unknown / not a template cell)
 
     @property
     def ink_bottom(self) -> float:
@@ -36,6 +37,133 @@ class GlyphSample:
     def ink_top(self) -> float:
         rows = np.where((self.mask > 127).any(axis=1))[0]
         return float(rows.min()) if len(rows) else 0.0
+
+
+def drop_stray_ink(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """Remove small specks that sit entirely beside the letter (a smudge, the tail of the
+    neighbouring cell, dust). Dots above i/j, the parts of : ; ! ? " % = etc. overlap the
+    letter's horizontal extent or are not small, so they are kept.
+    Returns (mask, dy): the re-cropped mask and how many rows were cut off its top."""
+    binm = (mask > 127).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(binm, connectivity=8)
+    if n <= 2:
+        return mask, 0
+    areas = st[1:, cv2.CC_STAT_AREA].astype(float)
+    big = [i + 1 for i, a in enumerate(areas) if a >= 0.25 * areas.max()]
+    bx0 = min(st[i, cv2.CC_STAT_LEFT] for i in big)
+    bx1 = max(st[i, cv2.CC_STAT_LEFT] + st[i, cv2.CC_STAT_WIDTH] for i in big)
+    gap_min = max(4.0, 0.08 * mask.shape[0])
+    drop = np.zeros(n, bool)
+    for i in range(1, n):
+        if i in big or areas[i - 1] >= 0.12 * areas.sum():
+            continue
+        x0, x1 = st[i, cv2.CC_STAT_LEFT], st[i, cv2.CC_STAT_LEFT] + st[i, cv2.CC_STAT_WIDTH]
+        if x1 + gap_min <= bx0 or x0 >= bx1 + gap_min:
+            drop[i] = True
+    if not drop.any():
+        return mask, 0
+    k = np.ones((5, 5), np.uint8)
+    dropped = cv2.dilate((drop[lab] & (binm > 0)).astype(np.uint8), k) > 0     # incl. soft edges
+    kept = cv2.dilate((~drop[lab] & (binm > 0)).astype(np.uint8), k) > 0
+    out = mask.copy()
+    out[dropped & ~kept] = 0
+    ys, xs = np.where(out > 127)
+    if len(xs) == 0:
+        return mask, 0
+    p = 3
+    y0, x0 = max(0, ys.min() - p), max(0, xs.min() - p)
+    return np.ascontiguousarray(out[y0:ys.max() + 1 + p, x0:xs.max() + 1 + p]), int(y0)
+
+
+def clean_sample(s: GlyphSample) -> None:
+    """Remove stray specks from a sample's mask, keeping its baseline in place."""
+    new, dy = drop_stray_ink(s.mask)
+    if new is not s.mask:
+        s.mask = new
+        s.baseline -= dy
+
+
+def _infer_rows(cells: list[GlyphSample]) -> None:
+    """Fill in the grid row of cells parsed before rows were recorded (sid = t{page}_{v}_{ord})."""
+    todo = [s for s in cells if s.row < 0]
+    if not todo:
+        return
+    from .template import CELL_H, GRID_Y0, layout     # template imports this module
+    try:
+        V = 1 + max(int(s.sid.split("_")[1]) for s in cells)
+        pos = {(c.page, c.vidx, c.char): (c.y0 - GRID_Y0) // CELL_H for c in layout(V)[0]}
+    except (ValueError, IndexError):
+        return
+    for s in todo:
+        try:
+            pg, v, _ = s.sid[1:].split("_")
+            s.row = pos.get((int(pg), int(v), s.char), -1)
+        except ValueError:
+            pass
+
+
+def fit_template_baselines(samples: list[GlyphSample]) -> int:
+    """Measure where the writer actually put the baseline in the grid cells.
+
+    The printed guide line is only a suggestion: many people write a little above it (or
+    below), and a skewed photo shifts it too. Trusting it makes every glyph float or sink,
+    and descenders (g j p q y , ;) end up above the baseline. For every grid row (or page
+    when the row is unknown) we take the median bottom of the letters that sit on the
+    baseline and move all baselines of that row by the same amount, so descenders keep
+    their depth. Idempotent: a second call finds a ~zero offset."""
+    def page(s):
+        head = s.sid.split("_", 1)[0]
+        return head[1:] if head.startswith("t") else "?"
+
+    cells = [s for s in samples if s.source == "template" and not s.synthetic]
+    _infer_rows(cells)
+    by_page: dict[str, list[float]] = {}
+    by_row: dict[tuple, list[float]] = {}
+    for s in cells:
+        if s.char in BASELINE_SITTERS and not s.clipped:
+            off = s.baseline - s.ink_bottom          # > 0: ink sits above the printed line
+            by_page.setdefault(page(s), []).append(off)
+            if s.row >= 0:
+                by_row.setdefault((page(s), s.row), []).append(off)
+    n = 0
+    for s in cells:
+        v = by_row.get((page(s), s.row)) if s.row >= 0 else None
+        if not v or len(v) < 3:
+            v = by_page.get(page(s))
+        if not v or len(v) < 5:
+            continue
+        off = float(np.median(v))
+        if abs(off) >= 1.0:
+            s.baseline -= off
+            n += 1
+    return n
+
+
+# descender letters whose top is the x-height line: their own baseline can be read off the shape
+XH_TOP_DESCENDERS = set("gpqy")
+
+
+def fit_descender_baselines(samples: list[GlyphSample]) -> None:
+    """In a single grid cell the writer's baseline wanders by a fair fraction of the x-height,
+    and for g p q y that decides whether the tail descends at all. Their body is exactly one
+    x-height tall, so put the baseline one x-height below the top of the ink (never above
+    the row estimate's ink bottom, never deeper than 0.25 x-height below it)."""
+    for s in samples:
+        if s.source != "template" or s.synthetic or s.char not in XH_TOP_DESCENDERS or s.xh_px <= 0:
+            continue
+        est = s.ink_top + s.xh_px
+        if s.ink_bottom - est >= 0.15 * s.xh_px:      # shape gives a real descender
+            s.baseline = float(np.clip(est, s.baseline - 0.6 * s.xh_px, s.baseline + 0.25 * s.xh_px))
+
+
+def prepare_samples(samples: list[GlyphSample]) -> None:
+    """Geometry clean-up that every sample set gets before verification and building."""
+    for s in samples:
+        if not s.synthetic:
+            clean_sample(s)
+    fit_template_baselines(samples)
+    compute_xheights(samples)
+    fit_descender_baselines(samples)
 
 
 def compute_xheights(samples: list[GlyphSample]) -> dict[str, float]:
@@ -87,9 +215,12 @@ def max_width_xh(ch: str) -> float:
 
 
 def is_plausible(s: GlyphSample) -> bool:
-    if s.source == "template" or s.xh_px <= 0:      # grid cells hold exactly one character
+    if s.xh_px <= 0:
         return True
-    return (s.mask.shape[1] - 6) / s.xh_px <= max_width_xh(s.char)
+    w = (s.mask.shape[1] - 6) / s.xh_px
+    if s.source == "template":                       # one character per cell: only absurd widths
+        return w <= 1.6 * max_width_xh(s.char)
+    return w <= max_width_xh(s.char)
 
 
 def descriptor(s: GlyphSample, size: int = 14) -> np.ndarray:
@@ -159,6 +290,7 @@ def verify_samples(samples: list[GlyphSample]) -> int:
     matched to (touching letters make the alignment slip). Uses the writer's own single-letter
     cells as ground truth where there are any; otherwise checks consistency within the char.
     Returns the number of samples flagged."""
+    prepare_samples(samples)
     compute_xheights(samples)
     n = _verify_once(samples)
     _calibrate_text_scale(samples)

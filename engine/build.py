@@ -25,8 +25,8 @@ from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphCoordinates
 
 from .augment import synthesize
 from .charset import BASELINE_SITTERS, CHARS, CMAP_ALIASES
-from . import analysis
-from .samples import GlyphSample, compute_xheights, is_plausible, pick_diverse
+from . import analysis, qa
+from .samples import GlyphSample, compute_xheights, is_plausible, pick_diverse, prepare_samples
 from .vectorize import mask_contours, to_truetype_contours
 
 UPM = 1000
@@ -60,6 +60,7 @@ def vname(base: str, k: int) -> str:
 
 def choose_variants(samples: list[GlyphSample], opts: BuildOptions):
     """Return {char: [GlyphSample]*V} and per-char stats."""
+    prepare_samples(samples)
     compute_xheights(samples)
     by_char: dict[str, list[GlyphSample]] = {}
     for s in samples:
@@ -113,6 +114,31 @@ def _outline(sample: GlyphSample, opts: BuildOptions, size_adj: dict | None = No
     ys = [pt[1] for c in tt for pt in c]
     xs = [pt[0] for c in tt for pt in c]
     return tt, max(xs), max(ys), min(ys)
+
+
+MID_MARKS = set("-+=")     # typeset around the middle of the x-height, wherever they were written
+
+
+HIGH_MARKS = set("'\"")      # hang from the ascender line
+
+
+def _recenter(ch: str, o):
+    """Move - + = to the middle of the x-height, and ' " to the ascender line, when the
+    writer put them far off (one stray cell would otherwise make them jump around)."""
+    if o is None or ch not in MID_MARKS | HIGH_MARKS:
+        return o
+    tt, w, top, bot = o
+    if ch in MID_MARKS:
+        mid = (top + bot) / 2
+        if 0.15 * XH <= mid <= 0.85 * XH:
+            return o
+        dy = 0.45 * XH - mid
+    else:
+        if 1.1 * XH <= top <= 1.6 * XH:
+            return o
+        dy = 1.4 * XH - top
+    tt = [[(x, y + dy, on) for x, y, on in c] for c in tt]
+    return tt, w, top + dy, bot + dy
 
 
 def _make_glyph(contours, dx: float) -> Glyph:
@@ -303,15 +329,36 @@ def build_font(samples: list[GlyphSample], opts: BuildOptions, out_dir: str, bas
     pad = (float(np.clip(lg * XH / 2, 16, 95)) if lg is not None else 42.0) * opts.spacing
     glyphs: dict[str, dict] = {}     # char -> {"variants": [...], contours/lsb/adv of v0}
     all_top, all_bot = [], []
+    qa_replaced: list[dict] = []
+    qa_warnings: list[dict] = []
     for ch, vs in chosen.items():
-        vlist = []
+        outs = []                                   # (sample, outline, problems)
         for s in vs:
-            o = _outline(s, opts, size_adj)
-            if o is None:
-                continue
-            tt, w, top, bot = o
-            adv = w + 2 * pad
-            vlist.append({"contours": tt, "lsb": pad, "adv": adv, "top": top, "bot": bot})
+            o = _recenter(ch, _outline(s, opts, size_adj))
+            if o is not None:
+                outs.append((s, o, qa.glyph_problems(ch, o[1], o[2], o[3])))
+        good = [x for x in outs if not x[2]]
+        if good and len(good) < len(outs):
+            # a variant failed the glyph check (mis-cut, floating, ...): rebuild it from a
+            # variant that passed, so the font keeps V distinct-looking variants
+            fixed = []
+            for i, (s, o, probs) in enumerate(outs):
+                if not probs:
+                    fixed.append((s, o, probs)); continue
+                src = good[i % len(good)][0]
+                h = hashlib.md5(f"{opts.seed}:{ch}:qa{i}".encode()).digest()
+                rng = np.random.default_rng(int.from_bytes(h[:8], "little"))
+                alt = _recenter(ch, _outline(synthesize(src, rng, used_variation), opts, size_adj))
+                if alt is None or qa.glyph_problems(ch, alt[1], alt[2], alt[3]):
+                    alt = good[i % len(good)][1]
+                qa_replaced.append({"char": ch, "variant": i, "sample": s.sid, "problems": probs})
+                fixed.append((src, alt, []))
+            outs = fixed
+        elif outs and not good:
+            qa_warnings.append({"char": ch, "problems": sorted({p for *_, ps in outs for p in ps})})
+        vlist = []
+        for _, (tt, w, top, bot), _ in outs:
+            vlist.append({"contours": tt, "lsb": pad, "adv": w + 2 * pad, "top": top, "bot": bot})
             all_top.append(top); all_bot.append(bot)
         if not vlist:
             continue
@@ -406,8 +453,15 @@ def build_font(samples: list[GlyphSample], opts: BuildOptions, out_dir: str, bas
                 usWeightClass=400, fsType=0)
     fb.setupPost(keepGlyphNames=True)
     font = fb.font
-    font["OS/2"].version = 4
-    font["OS/2"].fsSelection |= (1 << 7)      # USE_TYPO_METRICS
+    os2 = font["OS/2"]
+    os2.version = 4
+    os2.fsSelection = (1 << 6) | (1 << 7)     # REGULAR | USE_TYPO_METRICS
+    font["head"].macStyle = 0
+    # Office (Word, WPS) uses these bit fields to decide which scripts a font supports;
+    # left at zero, the font may be hidden from the menu or treated as missing.
+    os2.recalcUnicodeRanges(font)
+    os2.recalcCodePageRanges(font)
+    os2.ulCodePageRange1 |= 1                 # Latin 1, whatever the heuristics say
 
     # ---- OpenType features
     fea = ["languagesystem DFLT dflt;", "languagesystem latn dflt;"]
@@ -450,6 +504,10 @@ def build_font(samples: list[GlyphSample], opts: BuildOptions, out_dir: str, bas
     os.makedirs(out_dir, exist_ok=True)
     ttf = os.path.join(out_dir, basename + ".ttf")
     font.save(ttf)
+    errs = qa.check_font(ttf, present)
+    if errs:
+        os.remove(ttf)
+        raise qa.FontQAError("Generated font failed the quality check: " + "; ".join(errs))
     woff2 = os.path.join(out_dir, basename + ".woff2")
     f2 = TTFont(ttf)
     f2.flavor = "woff2"
@@ -463,6 +521,7 @@ def build_font(samples: list[GlyphSample], opts: BuildOptions, out_dir: str, bas
         "real_total": sum(stats[c]["real"] for c in present),
         "synthetic_total": sum(stats[c]["synthetic"] for c in present),
         "kern_pairs": len(kern_pairs), "rotation": rot_info,
+        "qa": {"replaced_variants": qa_replaced, "warnings": qa_warnings},
         "applied": {"profile": bool(prof), "pad": round(pad, 1), "space": int(space_adv),
                     "variation": round(used_variation, 2), "size_adjusted_chars": len(size_adj),
                     "observed_pairs": n_obs_pairs},

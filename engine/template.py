@@ -345,6 +345,6 @@ def parse_template_pages(images: list[np.ndarray], variants: int | None = None):
             baseline = (BASE_Y - LABEL_H) - ty0
             samples.append(GlyphSample(
                 sid=f"t{page}_{c.vidx}_{ord(c.char)}", key=f"t{page}_{c.vidx}_{ord(c.char)}", char=c.char, source="template", mask=m,
-                baseline=float(baseline), clipped=bool(clipped),
+                baseline=float(baseline), clipped=bool(clipped), row=(c.y0 - GRID_Y0) // CELL_H,
             ))
     return samples, report
